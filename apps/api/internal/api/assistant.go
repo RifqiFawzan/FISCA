@@ -6,7 +6,6 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/fisca-app/fisca/apps/api/internal/httpx"
-	"github.com/fisca-app/fisca/apps/api/internal/infrastructure/database/generated"
 	"github.com/fisca-app/fisca/apps/api/internal/service"
 )
 
@@ -19,20 +18,12 @@ func (h *Handler) assistantMessage(c *gin.Context) {
 	if !h.bind(c, &in) {
 		return
 	}
-	if _, ok := h.ensureUser(c, userID); !ok {
+	q, ok := h.ensureUser(c, userID)
+	if !ok {
 		return
 	}
 
-	ctx := c.Request.Context()
-	var out service.AssistantResponse
-	err := h.Svc.WithTx(ctx, func(q *generated.Queries) error {
-		response, err := h.Svc.HandleMessage(ctx, q, userID, in, h.writeContext(c))
-		if err != nil {
-			return err
-		}
-		out = response
-		return nil
-	})
+	out, err := h.Svc.HandleMessage(c.Request.Context(), q, userID, in, h.writeContext(c))
 	if err != nil {
 		h.fail(c, err)
 		return

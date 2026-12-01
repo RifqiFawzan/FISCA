@@ -40,3 +40,4 @@ playwright-report/
 *.log
 
 tests/.artifacts/
+opencode.json.bak

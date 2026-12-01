@@ -108,3 +108,68 @@ func TestFindCorrectionTarget(t *testing.T) {
 		t.Errorf("no items picked %v, want nil", got)
 	}
 }
+
+func TestDetectCorrectionCompoundAndMenjadi(t *testing.T) {
+	cases := []struct {
+		input            string
+		wantTarget       string
+		wantAmount       int64
+		wantTargetAmount int64
+	}{
+		{
+			input:            "hapus pembelian jam tangan fossil 8 jt ganti jadi 6 juta",
+			wantTarget:       "jam tangan fossil",
+			wantAmount:       6_000_000,
+			wantTargetAmount: 8_000_000,
+		},
+		{
+			input:            "hapus transaksi fossil 8 jt dan rubah menjadi 6 juta",
+			wantTarget:       "fossil",
+			wantAmount:       6_000_000,
+			wantTargetAmount: 8_000_000,
+		},
+		{
+			input:      "ubah kopi menjadi 15rb",
+			wantTarget: "kopi",
+			wantAmount: 15_000,
+		},
+	}
+
+	for _, tc := range cases {
+		got := detectCorrection(tc.input)
+		if got.amount == nil || *got.amount != tc.wantAmount {
+			t.Errorf("detectCorrection(%q) amount = %v, want %d", tc.input, got.amount, tc.wantAmount)
+		}
+		if got.target != tc.wantTarget {
+			t.Errorf("detectCorrection(%q) target = %q, want %q", tc.input, got.target, tc.wantTarget)
+		}
+		if tc.wantTargetAmount > 0 {
+			if got.targetAmount == nil || *got.targetAmount != tc.wantTargetAmount {
+				t.Errorf("detectCorrection(%q) targetAmount = %v, want %d", tc.input, got.targetAmount, tc.wantTargetAmount)
+			}
+		} else if got.targetAmount != nil {
+			t.Errorf("detectCorrection(%q) targetAmount = %v, want nil", tc.input, *got.targetAmount)
+		}
+	}
+}
+
+func TestFindCorrectionTargetMatching(t *testing.T) {
+	items := []TransactionDTO{
+		{ID: "nasgor", Description: "Makan nasgor", Amount: 15_000},
+		{ID: "dior", Description: "Beli tas dior bulan ini rupiah", Amount: 15_000_000},
+		{ID: "fossil-8m", Description: "Jam tangan fossil", Amount: 8_000_000},
+		{ID: "fossil-old", Description: "Jam tangan fossil", Amount: 2_500_000},
+	}
+
+	wantAmt := int64(8_000_000)
+	if got := findCorrectionTargetMatching(items, "fossil", &wantAmt); got == nil || got.ID != "fossil-8m" {
+		t.Errorf("targetAmount disambiguation picked %v, want fossil-8m", got)
+	}
+	if got := findCorrectionTargetMatching(items, "jam tangan fossil", &wantAmt); got == nil || got.ID != "fossil-8m" {
+		t.Errorf("token + amount match picked %v, want fossil-8m", got)
+	}
+	if got := findCorrectionTargetMatching(items, "sepatu lari", nil); got != nil {
+		t.Errorf("unmatched fragment picked %v, want nil", got)
+	}
+}
+

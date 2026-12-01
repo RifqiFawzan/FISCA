@@ -2,10 +2,13 @@
 package middleware
 
 import (
+	"compress/gzip"
 	"crypto/rand"
 	"encoding/hex"
+	"io"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/gin-gonic/gin"
 
@@ -52,7 +55,7 @@ func CORS(allowedOrigins []string) gin.HandlerFunc {
 				c.Header("Vary", "Origin")
 				c.Header("Access-Control-Allow-Headers", "Authorization, Content-Type, Idempotency-Key, X-Request-Id")
 				c.Header("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
-				c.Header("Access-Control-Max-Age", "600")
+				c.Header("Access-Control-Max-Age", "7200")
 			}
 		}
 		if c.Request.Method == http.MethodOptions {
@@ -95,4 +98,81 @@ func bearerToken(header string) (string, bool) {
 		return "", false
 	}
 	return token, true
+}
+
+var gzipPool = sync.Pool{
+	New: func() any {
+		return gzip.NewWriter(io.Discard)
+	},
+}
+
+type gzipResponseWriter struct {
+	gin.ResponseWriter
+	gw          *gzip.Writer
+	wroteHeader bool
+	bypass      bool
+}
+
+func (g *gzipResponseWriter) WriteHeader(code int) {
+	if g.wroteHeader {
+		return
+	}
+	g.wroteHeader = true
+	if code == http.StatusNoContent || code == http.StatusNotModified || g.ResponseWriter.Header().Get("Content-Encoding") != "" {
+		g.bypass = true
+		g.ResponseWriter.WriteHeader(code)
+		return
+	}
+	g.ResponseWriter.Header().Del("Content-Length")
+	g.ResponseWriter.Header().Set("Content-Encoding", "gzip")
+	g.ResponseWriter.Header().Add("Vary", "Accept-Encoding")
+	g.ResponseWriter.WriteHeader(code)
+}
+
+func (g *gzipResponseWriter) Write(p []byte) (int, error) {
+	if !g.wroteHeader {
+		g.WriteHeader(http.StatusOK)
+	}
+	if g.bypass {
+		return g.ResponseWriter.Write(p)
+	}
+	// Sebagian renderer (render.Data di gin v1.12) menyetel Content-Length
+	// SETELAH WriteHeader, dengan panjang data TIDAK terkompresi. Bila header
+	// itu lolos, klien ketat (undici/fetch) menunggu byte yang tak pernah
+	// datang sampai koneksi ditutup. Header baru ter-flush pada Write pertama,
+	// jadi hapus di sini sebelum kompresi menulis byte.
+	g.ResponseWriter.Header().Del("Content-Length")
+	if g.gw == nil {
+		gw := gzipPool.Get().(*gzip.Writer)
+		gw.Reset(g.ResponseWriter)
+		g.gw = gw
+	}
+	return g.gw.Write(p)
+}
+
+func (g *gzipResponseWriter) WriteString(s string) (int, error) {
+	return g.Write([]byte(s))
+}
+
+// Gzip compresses responses for clients that advertise gzip support, shrinking
+// analytics and assistant JSON payloads over high-latency WAN links.
+func Gzip() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if c.Request.Method == http.MethodHead || !strings.Contains(strings.ToLower(c.GetHeader("Accept-Encoding")), "gzip") {
+			c.Next()
+			return
+		}
+		orig := c.Writer
+		gw := &gzipResponseWriter{ResponseWriter: orig}
+		c.Writer = gw
+		defer func() {
+			if gw.gw != nil {
+				_ = gw.gw.Close()
+				gw.gw.Reset(io.Discard)
+				gzipPool.Put(gw.gw)
+			}
+			c.Writer = orig
+		}()
+		c.Next()
+	}
 }

@@ -45,10 +45,13 @@ export function HomeView() {
   const isDesktop = useIsDesktop();
 
   const dashboard = useApi(() => api.analytics.dashboard(period), `dashboard:${period}`);
-  const me = useApi(() => api.me.get(), "me");
-  const accounts = useApi(() => api.accounts.list(), "accounts");
-  const categories = useApi(() => api.categories.list(), "categories");
+  const me = useApi(() => api.me.get(), "me", { staleTimeMs: 60_000 });
+  const categories = useApi(() => api.categories.list(), "categories", { staleTimeMs: 60_000 });
   const savings = useApi(() => api.savings.list(), "savings-home");
+  const unpaidInvoices = useApi(
+    () => api.invoices.list({ status: "unpaid", limit: 20 }),
+    "invoices-home",
+  );
   const create = useAction();
 
   async function submit(payload: CreateTransactionPayload) {
@@ -60,7 +63,6 @@ export function HomeView() {
     });
     setSheetOpen(false);
     dashboard.reload();
-    accounts.reload();
   }
 
   const data = dashboard.data;
@@ -68,6 +70,14 @@ export function HomeView() {
   const goalList = savings.data ?? [];
   const totalSaved = goalList.reduce((sum, goal) => sum + goal.saved, 0);
   const totalTarget = goalList.reduce((sum, goal) => sum + goal.targetAmount, 0);
+  const invoiceList = unpaidInvoices.data ?? [];
+  const payableTotal = invoiceList
+    .filter((inv) => inv.direction === "payable")
+    .reduce((sum, inv) => sum + inv.amount, 0);
+  const receivableTotal = invoiceList
+    .filter((inv) => inv.direction === "receivable")
+    .reduce((sum, inv) => sum + inv.amount, 0);
+  const overdueInvoices = invoiceList.filter((inv) => inv.isOverdue).length;
 
   const authed = useHasToken();
 
@@ -333,9 +343,57 @@ export function HomeView() {
                       </p>
                       <Link
                         href="/savings"
-                        className="rounded-lg bg-primary px-3.5 py-2 text-sm font-semibold text-on-primary hover:bg-primary-hover"
+                        className="inline-flex min-h-11 items-center rounded-lg bg-primary px-4 text-sm font-semibold text-on-primary hover:bg-primary-hover"
                       >
                         Buat target
+                      </Link>
+                    </div>
+                  )}
+                </CardBody>
+              </Card>
+
+              <Card>
+                <CardHeader
+                  title="Tagihan & Invoice"
+                  description={
+                    invoiceList.length > 0
+                      ? `${invoiceList.length} belum dibayar${overdueInvoices > 0 ? `, ${overdueInvoices} lewat tempo` : ""}`
+                      : "Tagihan masuk dan invoice klien"
+                  }
+                  action={
+                    <Link href="/invoices" className="inline-flex min-h-11 min-w-11 items-center text-xs font-semibold text-primary hover:underline">
+                      Kelola
+                    </Link>
+                  }
+                />
+                <CardBody>
+                  {unpaidInvoices.loading && !unpaidInvoices.data ? (
+                    <Skeleton className="h-12" />
+                  ) : invoiceList.length > 0 ? (
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="rounded-lg border border-line bg-surface-low px-3 py-2.5">
+                        <p className="text-xs text-muted">Tagihan bayar</p>
+                        <p className="financial mt-1 text-sm font-bold text-expense">
+                          {formatIDR(payableTotal)}
+                        </p>
+                      </div>
+                      <div className="rounded-lg border border-line bg-surface-low px-3 py-2.5">
+                        <p className="text-xs text-muted">Piutang klien</p>
+                        <p className="financial mt-1 text-sm font-bold text-income">
+                          {formatIDR(receivableTotal)}
+                        </p>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-between gap-3 py-1">
+                      <p className="text-sm text-muted">
+                        Tidak ada tagihan atau invoice yang belum dibayar.
+                      </p>
+                      <Link
+                        href="/invoices"
+                        className="inline-flex min-h-11 items-center rounded-lg bg-surface-high px-3.5 py-2 text-sm font-semibold text-foreground hover:bg-surface-highest"
+                      >
+                        Buka invoice
                       </Link>
                     </div>
                   )}
@@ -424,7 +482,7 @@ export function HomeView() {
                   action={
                     <Link
                       href="/assistant"
-                      className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2.5 text-sm font-semibold text-on-primary"
+                      className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-semibold text-on-primary"
                     >
                       <MessagesSquare className="size-4" aria-hidden />
                       Buka Asisten
@@ -443,7 +501,7 @@ export function HomeView() {
         title="Catat transaksi"
         description="Nominal disimpan sebagai rupiah penuh setelah server mengonfirmasi."
       >
-        {accounts.loading || categories.loading ? (
+        {(dashboard.loading && !data) || (categories.loading && !categories.data) ? (
           <div className="space-y-3">
             <Skeleton className="h-11" />
             <Skeleton className="h-11" />
@@ -451,7 +509,7 @@ export function HomeView() {
           </div>
         ) : (
           <TransactionForm
-            accounts={accounts.data ?? []}
+            accounts={data?.accounts ?? []}
             categories={categories.data ?? []}
             pending={create.pending}
             error={create.error}

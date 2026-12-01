@@ -93,6 +93,10 @@ JANGAN mencatat transaksi jika pengguna:
 Jika informasi transaksi ambigu,
 tanyakan klarifikasi terlebih dahulu.
 
+Untuk kalimat beberapa item ("makan nasgor15rb dan minum6rb"):
+catat sebagai transaksi dengan total seluruh nominal yang disebut
+(21000), jangan hanya item pertama; pemecahan baris dilakukan aplikasi.
+
 Contoh:
 
 User:

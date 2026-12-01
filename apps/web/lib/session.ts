@@ -16,6 +16,7 @@
  */
 
 import { useSyncExternalStore } from "react";
+import { clearApiCache } from "@/lib/api-cache";
 
 const TOKEN_KEY = "fisca.token";
 
@@ -69,6 +70,7 @@ export function setToken(token: string | null) {
   } else {
     window.localStorage.removeItem(TOKEN_KEY);
   }
+  clearApiCache();
   notify();
 }
 

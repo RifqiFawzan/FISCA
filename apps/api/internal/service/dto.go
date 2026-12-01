@@ -305,11 +305,13 @@ func timePtr(t pgtype.Timestamptz) *string {
 
 // txNameCache avoids N+1 lookups while mapping a page of transactions.
 type txNameCache struct {
-	ctx        context.Context
-	q          *generated.Queries
-	accounts   map[string]generated.Account
-	categories map[string]generated.Category
-	userID     pgtype.UUID
+	ctx              context.Context
+	q                *generated.Queries
+	accounts         map[string]generated.Account
+	categories       map[string]generated.Category
+	userID           pgtype.UUID
+	accountsLoaded   bool
+	categoriesLoaded bool
 }
 
 func newTxNameCache(ctx context.Context, q *generated.Queries, userID pgtype.UUID) *txNameCache {
@@ -322,11 +324,46 @@ func newTxNameCache(ctx context.Context, q *generated.Queries, userID pgtype.UUI
 	}
 }
 
+// preloadCategories loads active user categories once to prevent N+1 lookups
+// across transaction lists; archived categories still fall back to GetCategoryForUser.
+func (c *txNameCache) preloadCategories() {
+	if c.categoriesLoaded {
+		return
+	}
+	c.categoriesLoaded = true
+	rows, err := c.q.ListCategoriesByUser(c.ctx, generated.ListCategoriesByUserParams{UserID: c.userID})
+	if err != nil {
+		return
+	}
+	for _, cat := range rows {
+		c.categories[uuidString(cat.ID)] = cat
+	}
+}
+
+// preloadAccounts loads active user accounts once to avoid per-row queries.
+func (c *txNameCache) preloadAccounts() {
+	if c.accountsLoaded {
+		return
+	}
+	c.accountsLoaded = true
+	rows, err := c.q.ListAccountsByUser(c.ctx, c.userID)
+	if err != nil {
+		return
+	}
+	for _, acc := range rows {
+		c.accounts[uuidString(acc.ID)] = acc
+	}
+}
+
 func (c *txNameCache) account(id pgtype.UUID) (string, bool) {
 	if !id.Valid {
 		return "", false
 	}
 	key := uuidString(id)
+	if a, ok := c.accounts[key]; ok {
+		return a.Name, true
+	}
+	c.preloadAccounts()
 	if a, ok := c.accounts[key]; ok {
 		return a.Name, true
 	}
@@ -343,6 +380,10 @@ func (c *txNameCache) category(id pgtype.UUID) (generated.Category, bool) {
 		return generated.Category{}, false
 	}
 	key := uuidString(id)
+	if cat, ok := c.categories[key]; ok {
+		return cat, true
+	}
+	c.preloadCategories()
 	if cat, ok := c.categories[key]; ok {
 		return cat, true
 	}

@@ -24,6 +24,8 @@ tags:
   - name: analytics
   - name: budgets
   - name: proposals
+  - name: invoices
+  - name: savings
   - name: assistant
   - name: speech
 security:
@@ -589,6 +591,24 @@ paths:
                 additionalProperties: false
         '401': {$ref: '#/components/responses/Unauthorized'}
 
+  /api/v1/analytics/cash-flow-forecast:
+    get:
+      tags: [analytics]
+      summary: Estimasi arus kas bulan depan dari rata-rata historis dan invoice jatuh tempo
+      responses:
+        '200':
+          description: Estimasi arus kas beserta asumsi dan keterbatasan
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data: {$ref: '#/components/schemas/CashFlowForecast'}
+                  meta: {$ref: '#/components/schemas/Meta'}
+                additionalProperties: false
+        '401': {$ref: '#/components/responses/Unauthorized'}
+
   /api/v1/budgets:
     get:
       tags: [budgets]
@@ -847,6 +867,152 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
+
+  /api/v1/invoices:
+    get:
+      tags: [invoices]
+      summary: Daftar tagihan (payable) dan invoice klien (receivable)
+      parameters:
+        - name: direction
+          in: query
+          schema: {$ref: '#/components/schemas/InvoiceDirection'}
+        - name: status
+          in: query
+          schema: {type: string, enum: [unpaid, paid, cancelled, overdue]}
+        - name: q
+          in: query
+          schema: {type: string}
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Daftar invoice
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items: {$ref: '#/components/schemas/Invoice'}
+                  meta: {$ref: '#/components/schemas/Meta'}
+                additionalProperties: false
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+    post:
+      tags: [invoices]
+      summary: Buat invoice baru
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateInvoiceInput'}
+      responses:
+        '201':
+          description: Invoice dibuat
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data: {$ref: '#/components/schemas/Invoice'}
+                  meta: {$ref: '#/components/schemas/Meta'}
+                additionalProperties: false
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+
+  /api/v1/invoices/{id}:
+    parameters:
+      - $ref: '#/components/parameters/PathId'
+    get:
+      tags: [invoices]
+      summary: Detail invoice
+      responses:
+        '200':
+          description: Invoice
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data: {$ref: '#/components/schemas/Invoice'}
+                  meta: {$ref: '#/components/schemas/Meta'}
+                additionalProperties: false
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+    patch:
+      tags: [invoices]
+      summary: Ubah invoice yang belum lunas (butuh version)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/UpdateInvoiceInput'}
+      responses:
+        '200':
+          description: Invoice diperbarui
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data: {$ref: '#/components/schemas/Invoice'}
+                  meta: {$ref: '#/components/schemas/Meta'}
+                additionalProperties: false
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+    delete:
+      tags: [invoices]
+      summary: Arsipkan invoice
+      responses:
+        '200':
+          description: Invoice diarsipkan
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data: {$ref: '#/components/schemas/ArchivedFlag'}
+                  meta: {$ref: '#/components/schemas/Meta'}
+                additionalProperties: false
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+
+  /api/v1/invoices/{id}/pay:
+    parameters:
+      - $ref: '#/components/parameters/PathId'
+    post:
+      tags: [invoices]
+      summary: Tandai invoice lunas dan catat transaksi ledger terkait (wajib Idempotency-Key)
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PayInvoiceInput'}
+      responses:
+        '200':
+          description: Invoice lunas beserta transaksi ledger dan peringatan budget
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data: {$ref: '#/components/schemas/PayInvoiceResult'}
+                  meta: {$ref: '#/components/schemas/Meta'}
+                additionalProperties: false
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '422': {$ref: '#/components/responses/ValidationError'}
 
   /api/v1/savings-goals:
     get:
@@ -1125,7 +1291,7 @@ components:
     Period:
       name: period
       in: query
-      description: '`this_month`, `last_month`, `7d`, `30d`, `90d`, `1y`, `Nm`, `YYYY-MM`, `YYYY-MM-DD`'
+      description: '`this_month`, `last_month`, `next_month`, `7d`, `30d`, `90d`, `1y`, `Nm`, `YYYY-MM`, `YYYY-MM-DD`'
       schema: {type: string}
     Limit:
       name: limit
@@ -1454,7 +1620,7 @@ components:
       properties:
         id: {type: integer, format: int64}
         actor: {type: string, enum: [user, ai, system]}
-        action: {type: string, enum: [create, update, void, archive, approve_proposal, reject]}
+        action: {type: string, enum: [create, update, void, archive, approve_proposal, reject, pay]}
         before: {type: object, nullable: true}
         after: {type: object, nullable: true}
         createdAt: {type: string, format: date-time}
@@ -1659,6 +1825,127 @@ components:
         points:
           type: array
           items: {$ref: '#/components/schemas/CashFlowPoint'}
+      additionalProperties: false
+
+    CashFlowForecast:
+      type: object
+      required:
+        [period, sufficientData, monthsAnalyzed, baselineIncome, baselineExpense,
+         baselineNet, scheduledReceivables, scheduledPayables, overdueReceivables,
+         overduePayables, estimatedIncome, estimatedExpense, estimatedNet,
+         assumptions, limitations]
+      properties:
+        period: {$ref: '#/components/schemas/Period'}
+        sufficientData: {type: boolean}
+        monthsAnalyzed: {type: integer}
+        baselineIncome: {type: integer, format: int64}
+        baselineExpense: {type: integer, format: int64}
+        baselineNet: {type: integer, format: int64}
+        scheduledReceivables: {type: integer, format: int64}
+        scheduledPayables: {type: integer, format: int64}
+        overdueReceivables: {type: integer, format: int64}
+        overduePayables: {type: integer, format: int64}
+        estimatedIncome: {type: integer, format: int64}
+        estimatedExpense: {type: integer, format: int64}
+        estimatedNet: {type: integer, format: int64}
+        assumptions:
+          type: array
+          items: {type: string}
+        limitations:
+          type: array
+          items: {type: string}
+      additionalProperties: false
+
+    InvoiceDirection:
+      type: string
+      enum: [payable, receivable]
+
+    InvoiceStatus:
+      type: string
+      enum: [unpaid, paid, cancelled]
+
+    Invoice:
+      type: object
+      required:
+        [id, direction, invoiceNumber, counterparty, description, amount, currency,
+         issueDate, dueDate, status, isOverdue, daysUntilDue, paidAt, paidAccountId,
+         paidAccountName, categoryId, categoryName, transactionId, notes, version,
+         createdAt, updatedAt]
+      properties:
+        id: {type: string, format: uuid}
+        direction: {$ref: '#/components/schemas/InvoiceDirection'}
+        invoiceNumber: {type: string, nullable: true}
+        counterparty: {type: string}
+        description: {type: string}
+        amount: {type: integer, format: int64}
+        currency: {type: string}
+        issueDate: {type: string, format: date}
+        dueDate: {type: string, format: date}
+        status: {$ref: '#/components/schemas/InvoiceStatus'}
+        isOverdue: {type: boolean}
+        daysUntilDue: {type: integer}
+        paidAt: {type: string, format: date-time, nullable: true}
+        paidAccountId: {type: string, format: uuid, nullable: true}
+        paidAccountName: {type: string, nullable: true}
+        categoryId: {type: string, format: uuid, nullable: true}
+        categoryName: {type: string, nullable: true}
+        transactionId: {type: string, format: uuid, nullable: true}
+        notes: {type: string, nullable: true}
+        version: {type: integer}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+      additionalProperties: false
+
+    CreateInvoiceInput:
+      type: object
+      required: [direction, counterparty, description, amount, dueDate]
+      properties:
+        direction: {$ref: '#/components/schemas/InvoiceDirection'}
+        invoiceNumber: {type: string}
+        counterparty: {type: string, maxLength: 120}
+        description: {type: string, maxLength: 500}
+        amount: {type: integer, format: int64, minimum: 1}
+        issueDate: {type: string, format: date}
+        dueDate: {type: string, format: date}
+        categoryId: {type: string, format: uuid}
+        notes: {type: string}
+      additionalProperties: false
+
+    UpdateInvoiceInput:
+      type: object
+      required: [version]
+      properties:
+        version: {type: integer}
+        direction: {$ref: '#/components/schemas/InvoiceDirection'}
+        invoiceNumber: {type: string}
+        counterparty: {type: string, maxLength: 120}
+        description: {type: string, maxLength: 500}
+        amount: {type: integer, format: int64, minimum: 1}
+        issueDate: {type: string, format: date}
+        dueDate: {type: string, format: date}
+        categoryId: {type: string, format: uuid}
+        notes: {type: string}
+        status: {type: string, enum: [unpaid, cancelled]}
+      additionalProperties: false
+
+    PayInvoiceInput:
+      type: object
+      properties:
+        version: {type: integer}
+        accountId: {type: string, format: uuid}
+        categoryId: {type: string, format: uuid}
+        paidAt: {type: string, format: date-time}
+      additionalProperties: false
+
+    PayInvoiceResult:
+      type: object
+      required: [invoice, transaction, warnings]
+      properties:
+        invoice: {$ref: '#/components/schemas/Invoice'}
+        transaction: {$ref: '#/components/schemas/Transaction'}
+        warnings:
+          type: array
+          items: {$ref: '#/components/schemas/Warning'}
       additionalProperties: false
 
     BudgetCategoryStatus:
@@ -1875,11 +2162,14 @@ components:
         - transaction_result
         - clarification
         - financial_summary
+        - spending_comparison
         - historical_search
         - largest_transaction
         - unusual_spending
         - budget_status
         - budget_proposal
+        - invoice_list
+        - cash_flow_forecast
         - recommendation
         - account_balance
         - delete_confirmation
@@ -1910,6 +2200,8 @@ components:
         budget: {$ref: '#/components/schemas/Budget'}
         proposal: {$ref: '#/components/schemas/BudgetProposal'}
         unusual: {$ref: '#/components/schemas/UnusualSpending'}
+        comparison: {$ref: '#/components/schemas/SpendingComparison'}
+        forecast: {$ref: '#/components/schemas/CashFlowForecast'}
         categories:
           type: array
           items: {$ref: '#/components/schemas/CategorySpend'}
@@ -1923,6 +2215,9 @@ components:
         items:
           type: array
           items: {$ref: '#/components/schemas/Transaction'}
+        invoices:
+          type: array
+          items: {$ref: '#/components/schemas/Invoice'}
         warnings:
           type: array
           items: {$ref: '#/components/schemas/Warning'}

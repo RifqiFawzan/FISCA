@@ -395,6 +395,7 @@ func TestContractMatchesLiveAPI(t *testing.T) {
 	call(http.MethodGet, "/api/v1/analytics/unusual-spending", "/api/v1/analytics/unusual-spending?period=this_month", nil, "", http.StatusOK)
 	call(http.MethodGet, "/api/v1/analytics/spending-comparison", "/api/v1/analytics/spending-comparison?period=this_month", nil, "", http.StatusOK)
 	call(http.MethodGet, "/api/v1/analytics/cash-flow", "/api/v1/analytics/cash-flow?period=this_month&bucket=day", nil, "", http.StatusOK)
+	call(http.MethodGet, "/api/v1/analytics/cash-flow-forecast", "/api/v1/analytics/cash-flow-forecast", nil, "", http.StatusOK)
 
 	// --- budgets -------------------------------------------------------------
 	call(http.MethodPost, "/api/v1/budgets", "/api/v1/budgets",
@@ -426,6 +427,22 @@ func TestContractMatchesLiveAPI(t *testing.T) {
 	call(http.MethodPost, "/api/v1/budget-proposals/{id}/reject", "/api/v1/budget-proposals/"+dataID(t, second)+"/reject",
 		nil, "", http.StatusOK)
 
+	// --- invoices ------------------------------------------------------------
+	createdInvoice := call(http.MethodPost, "/api/v1/invoices", "/api/v1/invoices", map[string]any{
+		"direction": "payable", "counterparty": "PLN",
+		"description": "Tagihan listrik", "amount": 250000,
+		"dueDate": futureDeadline(10),
+	}, "", http.StatusCreated)
+	invoiceID := dataID(t, createdInvoice)
+
+	call(http.MethodGet, "/api/v1/invoices", "/api/v1/invoices", nil, "", http.StatusOK)
+	call(http.MethodGet, "/api/v1/invoices/{id}", "/api/v1/invoices/"+invoiceID, nil, "", http.StatusOK)
+	call(http.MethodPatch, "/api/v1/invoices/{id}", "/api/v1/invoices/"+invoiceID,
+		map[string]any{"version": 1, "amount": 275000}, "", http.StatusOK)
+	call(http.MethodPost, "/api/v1/invoices/{id}/pay", "/api/v1/invoices/"+invoiceID+"/pay",
+		map[string]any{"version": 2, "accountId": bankID}, "contract-invoice-pay-1", http.StatusOK)
+	call(http.MethodDelete, "/api/v1/invoices/{id}", "/api/v1/invoices/"+invoiceID, nil, "", http.StatusOK)
+
 	// --- savings goals + purchase advisor (PRD §10.4, §10.6) ---------------
 	createdGoal := call(http.MethodPost, "/api/v1/savings-goals", "/api/v1/savings-goals", map[string]any{
 		"name": "Contract Liburan", "targetAmount": 5000000,
@@ -446,11 +463,14 @@ func TestContractMatchesLiveAPI(t *testing.T) {
 		"catat kopi uji 15rb",                          // transaction_result
 		"catat 25rb",                                   // clarification
 		"berapa pengeluaran bulan ini",                 // financial_summary
+		"mengapa pengeluaran bulan ini meningkat",      // spending_comparison
 		"cari transaksi kopi",                          // historical_search
 		"transaksi paling besar bulan ini",             // largest_transaction
 		"apakah ada pengeluaran tidak biasa bulan ini", // unusual_spending
 		"cek budget bulan ini",                         // budget_status
 		"ubah budget jadi 3jt",                         // budget_proposal
+		"invoice mana yang belum dibayar",              // invoice_list
+		"estimasi cash flow bulan depan",               // cash_flow_forecast
 		"halo apa kabar",                               // recommendation
 		"cek saldo",                                    // account_balance
 		"hapus transaksi kopi uji",                     // delete_confirmation (kandidat; penghapusan baru jalan lewat tombol)

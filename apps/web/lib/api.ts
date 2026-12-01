@@ -11,6 +11,7 @@
 
 // Token storage lives in lib/session.ts (auth lokal ISSUE-15). The re-exports
 // keep the original import paths working across views.
+import { clearApiCache, markApiCacheStale } from "@/lib/api-cache";
 import { getToken } from "@/lib/session";
 import type { components } from "./api.gen";
 
@@ -96,6 +97,7 @@ async function envelope<T>(path: string, options: RequestOptions = {}): Promise<
   }
 
   if (!response.ok) {
+    if (response.status === 401) clearApiCache();
     const failure = payload as
       | { error?: { code?: string; message?: string; details?: unknown; requestId?: string } }
       | null;
@@ -107,6 +109,10 @@ async function envelope<T>(path: string, options: RequestOptions = {}): Promise<
       error?.details,
       error?.requestId,
     );
+  }
+
+  if ((options.method ?? "GET") !== "GET") {
+    markApiCacheStale();
   }
 
   const result = (payload ?? {}) as Envelope<T>;
@@ -172,6 +178,13 @@ export type CategoryDelta = Schema["CategoryDelta"];
 export type SpendingComparison = Schema["SpendingComparison"];
 export type CashFlowPoint = Schema["CashFlowPoint"];
 export type CashFlow = Schema["CashFlow"];
+export type CashFlowForecast = Schema["CashFlowForecast"];
+export type InvoiceDirection = Schema["InvoiceDirection"];
+export type InvoiceStatus = Schema["InvoiceStatus"];
+export type Invoice = Schema["Invoice"];
+export type CreateInvoicePayload = Schema["CreateInvoiceInput"];
+export type UpdateInvoicePayload = Schema["UpdateInvoiceInput"];
+export type PayInvoiceResult = Schema["PayInvoiceResult"];
 export type SavingsProjection = Schema["SavingsProjection"];
 export type SavingsGoal = Schema["SavingsGoal"];
 export type PurchaseAdvisor = Schema["PurchaseAdvisor"];
@@ -313,6 +326,29 @@ export const api = {
       request<SpendingComparison>(`/analytics/spending-comparison${query({ period })}`),
     cashFlow: (params: { period?: string; bucket?: string } = {}) =>
       request<CashFlow>(`/analytics/cash-flow${query(params)}`),
+    cashFlowForecast: () => request<CashFlowForecast>("/analytics/cash-flow-forecast"),
+  },
+
+  invoices: {
+    list: (params: { direction?: string; status?: string; q?: string; limit?: number } = {}) =>
+      request<Invoice[]>(`/invoices${query(params)}`),
+    create: (body: CreateInvoicePayload) =>
+      request<Invoice>("/invoices", { method: "POST", body }),
+    get: (id: string) => request<Invoice>(`/invoices/${id}`),
+    update: (id: string, body: UpdateInvoicePayload) =>
+      request<Invoice>(`/invoices/${id}`, { method: "PATCH", body }),
+    pay: (
+      id: string,
+      body: { version?: number; accountId?: string; categoryId?: string; paidAt?: string } = {},
+      idempotencyKey = newIdempotencyKey(),
+    ) =>
+      request<PayInvoiceResult>(`/invoices/${id}/pay`, {
+        method: "POST",
+        body,
+        idempotencyKey,
+      }),
+    archive: (id: string) =>
+      request<{ archived: boolean }>(`/invoices/${id}`, { method: "DELETE" }),
   },
 
   budgets: {

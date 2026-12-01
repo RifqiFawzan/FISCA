@@ -130,16 +130,15 @@ export function RichReply({
       return;
     }
     let i = 0;
+    const step = Math.max(2, Math.ceil(total / 24));
     const id = window.setInterval(() => {
-      i += 1;
+      i = Math.min(total, i + step);
       setShown(i);
       if (i >= total) {
         window.clearInterval(id);
-        // Tunggu animasi kata terakhir (0,4s) sebelum induk menukar pesan
-        // ke mode statis; isi dan tata letaknya identik jadi tak terlihat.
-        window.setTimeout(() => doneRef.current?.(), 600);
+        window.setTimeout(() => doneRef.current?.(), 120);
       }
-    }, 70);
+    }, 24);
     return () => window.clearInterval(id);
   }, [streaming, total]);
 

@@ -46,6 +46,7 @@ func CurrentMonth(loc *time.Location, now time.Time) Range {
 //
 //	"" | "this_month" | "bulan_ini" | "current_month"
 //	"last_month" | "bulan_lalu"
+//	"next_month" | "bulan_depan"
 //	"Nd" (rolling N days, e.g. "2d" for "2 hari terakhir"; "7d"/"30d"/"90d")
 //	"1y"
 //	"Nm" (rolling N months, e.g. "3m" for "3 bulan terakhir")
@@ -66,6 +67,8 @@ func Parse(raw string, loc *time.Location, now time.Time) (Range, error) {
 		return CurrentMonth(loc, now), nil
 	case "last_month", "bulan_lalu":
 		return Shift(CurrentMonth(loc, now), -1, loc), nil
+	case "next_month", "bulan_depan":
+		return Shift(CurrentMonth(loc, now), 1, loc), nil
 	case "this_year", "tahun_ini":
 		start := time.Date(local.Year(), time.January, 1, 0, 0, 0, 0, loc)
 		end := start.AddDate(1, 0, 0)

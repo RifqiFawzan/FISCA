@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -33,12 +35,14 @@ type Card struct {
 	Currency   string `json:"currency,omitempty"`
 	NeedsReply bool   `json:"needsReply,omitempty"`
 
-	Transaction *TransactionDTO     `json:"transaction,omitempty"`
-	Summary     *SummaryDTO         `json:"summary,omitempty"`
-	Period      *PeriodDTO          `json:"period,omitempty"`
-	Budget      *BudgetDTO          `json:"budget,omitempty"`
-	Proposal    *BudgetProposalDTO  `json:"proposal,omitempty"`
-	Unusual     *UnusualSpendingDTO `json:"unusual,omitempty"`
+	Transaction *TransactionDTO        `json:"transaction,omitempty"`
+	Summary     *SummaryDTO            `json:"summary,omitempty"`
+	Period      *PeriodDTO             `json:"period,omitempty"`
+	Budget      *BudgetDTO             `json:"budget,omitempty"`
+	Proposal    *BudgetProposalDTO     `json:"proposal,omitempty"`
+	Unusual     *UnusualSpendingDTO    `json:"unusual,omitempty"`
+	Comparison  *SpendingComparisonDTO `json:"comparison,omitempty"`
+	Forecast    *CashFlowForecastDTO   `json:"forecast,omitempty"`
 
 	Categories []CategorySpendDTO `json:"categories,omitempty"`
 	// Accounts menopang kartu saldo: daftar nama + saldo per akun hasil
@@ -48,6 +52,7 @@ type Card struct {
 	// ringkasan (analisis interaktif; angka tetap hasil hitungan backend).
 	Trend         []MonthlyTotalDTO `json:"trend,omitempty"`
 	Items         []TransactionDTO  `json:"items,omitempty"`
+	Invoices      []InvoiceDTO      `json:"invoices,omitempty"`
 	Warnings      []Warning         `json:"warnings,omitempty"`
 	MissingFields []string          `json:"missingFields,omitempty"`
 
@@ -91,7 +96,9 @@ type DraftDTO struct {
 var anyAmountRe = regexp.MustCompile(`(?i)(?:rp\.?\s*)?([0-9][0-9.,]*)\s*(rb|ribu|k|jt|juta)?`)
 
 // HandleMessage interprets a chat/voice message, performs the action, stores
-// both messages, and returns a card.
+// both messages, and returns a card. Read-only context gathering and the AI
+// call run outside the database transaction so external latency never holds row
+// locks or pool connections.
 func (s *Service) HandleMessage(ctx context.Context, q *generated.Queries, userID uuid.UUID, in AssistantRequest, wc WriteContext) (AssistantResponse, error) {
 	text := strings.TrimSpace(in.Text)
 	if text == "" {
@@ -107,94 +114,126 @@ func (s *Service) HandleMessage(ctx context.Context, q *generated.Queries, userI
 		return AssistantResponse{}, Invalid("source", "Source harus text atau voice")
 	}
 
-	conversation, err := s.ensureConversation(ctx, q, userID, in.ConversationID, text)
-	if err != nil {
-		return AssistantResponse{}, err
+	readQ := s.poolOr(q)
+	var preConv *generated.AssistantConversation
+	var convID pgtype.UUID
+	if strings.TrimSpace(in.ConversationID) != "" {
+		c, err := s.ensureConversation(ctx, readQ, userID, in.ConversationID, text)
+		if err != nil {
+			return AssistantResponse{}, err
+		}
+		preConv = &c
+		convID = c.ID
 	}
 
-	if _, err := q.CreateAssistantMessage(ctx, generated.CreateAssistantMessageParams{
-		ConversationID: conversation.ID,
-		UserID:         pgUUIDValue(userID),
-		Role:           "user",
-		Content:        &text,
-	}); err != nil {
-		return AssistantResponse{}, mapDBError(err)
-	}
-
-	var reply string
-	var card Card
-	var trace []string
-
-	// A correction of an existing transaction runs before intent routing, so
-	// "ubah … jadi …" is never read as a new transaction or a budget proposal
-	// (PRD §22.3, ISSUE-13).
-	if corr := detectCorrection(text); corr.match {
+	corr := detectCorrection(text)
+	var (
+		intent ai.Intent
+		trace  []string
+	)
+	if corr.match {
 		trace = []string{"correction"}
-		reply, card, err = s.applyCorrection(ctx, q, userID, corr, wc)
 	} else {
-		intent, intentTrace := s.interpret(ctx, q, userID, conversation.ID, text)
-		trace = intentTrace
+		intent, trace = s.interpret(ctx, readQ, userID, convID, text)
+	}
 
-		// A reply to an outstanding clarification takes precedence over a
-		// fresh intent: the draft is merged with this message, then either
-		// saved or clarified again (PRD §7.4 / E2E #3).
-		if draftReply, draftCard, handled, draftErr := s.tryResolveDraft(ctx, q, userID, conversation.ID, text, in.Source, wc); handled {
+	var out AssistantResponse
+	execWrite := func(txQ *generated.Queries) error {
+		var conversation generated.AssistantConversation
+		if preConv != nil {
+			conversation = *preConv
+		} else {
+			c, err := s.ensureConversation(ctx, txQ, userID, in.ConversationID, text)
+			if err != nil {
+				return err
+			}
+			conversation = c
+		}
+
+		if _, err := txQ.CreateAssistantMessage(ctx, generated.CreateAssistantMessageParams{
+			ConversationID: conversation.ID,
+			UserID:         pgUUIDValue(userID),
+			Role:           "user",
+			Content:        &text,
+		}); err != nil {
+			return mapDBError(err)
+		}
+
+		var (
+			reply string
+			card  Card
+			err   error
+		)
+		if corr.match {
+			reply, card, err = s.applyCorrection(ctx, txQ, userID, corr, wc)
+		} else if draftReply, draftCard, handled, draftErr := s.tryResolveDraft(ctx, txQ, userID, conversation.ID, text, in.Source, wc); handled {
 			reply, card, err = draftReply, draftCard, draftErr
 			if err == nil {
 				trace = append(trace, "draft_resolved")
 			}
 		} else {
-			reply, card, err = s.routeIntent(ctx, q, userID, conversation.ID, text, intent, in.Source, wc)
+			reply, card, err = s.routeIntent(ctx, txQ, userID, conversation.ID, text, intent, in.Source, wc)
 		}
-	}
-	if err != nil {
-		var domain *Error
-		if errors.As(err, &domain) {
-			card = Card{
-				Type:  "error",
-				Title: "Belum bisa diproses",
-				Body:  domain.Message,
+		if err != nil {
+			var domain *Error
+			if errors.As(err, &domain) {
+				card = Card{
+					Type:  "error",
+					Title: "Belum bisa diproses",
+					Body:  domain.Message,
+				}
+				reply = domain.Message
+			} else {
+				return err
 			}
-			reply = domain.Message
-			err = nil
-		} else {
+		}
+
+		cardJSON, err := json.Marshal(card)
+		if err != nil {
+			return err
+		}
+		traceJSON, err := json.Marshal(trace)
+		if err != nil {
+			return err
+		}
+		message, err := txQ.CreateAssistantMessage(ctx, generated.CreateAssistantMessageParams{
+			ConversationID: conversation.ID,
+			UserID:         pgUUIDValue(userID),
+			Role:           "assistant",
+			Content:        &reply,
+			ToolCalls:      traceJSON,
+			Card:           cardJSON,
+		})
+		if err != nil {
+			return mapDBError(err)
+		}
+		if err := txQ.TouchConversation(ctx, generated.TouchConversationParams{
+			ID:     conversation.ID,
+			UserID: pgUUIDValue(userID),
+		}); err != nil {
+			return mapDBError(err)
+		}
+
+		out = AssistantResponse{
+			ConversationID: uuidString(conversation.ID),
+			MessageID:      uuidString(message.ID),
+			Reply:          reply,
+			Card:           card,
+			ToolTrace:      trace,
+		}
+		return nil
+	}
+
+	if s.canRunConcurrentReads(q) {
+		if err := s.WithTx(ctx, execWrite); err != nil {
 			return AssistantResponse{}, err
 		}
+		return out, nil
 	}
-
-	cardJSON, err := json.Marshal(card)
-	if err != nil {
+	if err := execWrite(q); err != nil {
 		return AssistantResponse{}, err
 	}
-	traceJSON, err := json.Marshal(trace)
-	if err != nil {
-		return AssistantResponse{}, err
-	}
-	message, err := q.CreateAssistantMessage(ctx, generated.CreateAssistantMessageParams{
-		ConversationID: conversation.ID,
-		UserID:         pgUUIDValue(userID),
-		Role:           "assistant",
-		Content:        &reply,
-		ToolCalls:      traceJSON,
-		Card:           cardJSON,
-	})
-	if err != nil {
-		return AssistantResponse{}, mapDBError(err)
-	}
-	if err := q.TouchConversation(ctx, generated.TouchConversationParams{
-		ID:     conversation.ID,
-		UserID: pgUUIDValue(userID),
-	}); err != nil {
-		return AssistantResponse{}, mapDBError(err)
-	}
-
-	return AssistantResponse{
-		ConversationID: uuidString(conversation.ID),
-		MessageID:      uuidString(message.ID),
-		Reply:          reply,
-		Card:           card,
-		ToolTrace:      trace,
-	}, nil
+	return out, nil
 }
 
 func (s *Service) ensureConversation(ctx context.Context, q *generated.Queries, userID uuid.UUID, id, text string) (generated.AssistantConversation, error) {
@@ -223,29 +262,116 @@ func (s *Service) ensureConversation(ctx context.Context, q *generated.Queries, 
 	})
 }
 
-// financialContext merangkum angka nyata dari backend untuk grounding jawaban
-// konsultasi. Dipanggil dari interpret saat AI aktif; kegagalan query tidak
-// menggagalkan pesan — konteks cukup dikosongkan (model lalu menyatakan angka
-// tidak tersedia, sesuai Ai_intent.md §11).
+// financialContext merangkum angka nyata dari backend secara paralel untuk
+// grounding jawaban konsultasi saat AI aktif; kegagalan query tidak
+// menggagalkan pesan dan konteks dikosongkan sesuai Ai_intent.md §11.
 func (s *Service) financialContext(ctx context.Context, q *generated.Queries, userID uuid.UUID) string {
-	var b strings.Builder
-	dash, err := s.Dashboard(ctx, q, userID, "this_month")
-	if err != nil {
+	var (
+		dash       DashboardDTO
+		dashOK     bool
+		todayPer   PeriodDTO
+		todaySum   SummaryDTO
+		todayOK    bool
+		comp       SpendingComparisonDTO
+		compOK     bool
+		unusual    UnusualSpendingDTO
+		unusualOK  bool
+		invs       []InvoiceDTO
+		invsOK     bool
+		fc         CashFlowForecastDTO
+		fcOK       bool
+		goals      []SavingsGoalDTO
+		goalsOK    bool
+	)
+
+	_ = s.runParallel(ctx, q,
+		func(gctx context.Context) error {
+			if d, err := s.Dashboard(gctx, q, userID, "this_month"); err == nil {
+				dash, dashOK = d, true
+			}
+			return nil
+		},
+		func(gctx context.Context) error {
+			if p, sum, err := s.periodSummary(gctx, q, userID, "today"); err == nil {
+				todayPer, todaySum, todayOK = p, sum, true
+			}
+			return nil
+		},
+		func(gctx context.Context) error {
+			if c, err := s.SpendingComparison(gctx, q, userID, "this_month"); err == nil {
+				comp, compOK = c, true
+			}
+			return nil
+		},
+		func(gctx context.Context) error {
+			if u, err := s.UnusualSpending(gctx, q, userID, "this_month", ""); err == nil {
+				unusual, unusualOK = u, true
+			}
+			return nil
+		},
+		func(gctx context.Context) error {
+			if list, err := s.ListInvoices(gctx, q, userID, ListInvoicesInput{Status: "unpaid", Limit: 50}); err == nil {
+				invs, invsOK = list, true
+			}
+			return nil
+		},
+		func(gctx context.Context) error {
+			if f, err := s.CashFlowForecast(gctx, q, userID); err == nil {
+				fc, fcOK = f, true
+			}
+			return nil
+		},
+		func(gctx context.Context) error {
+			if g, err := s.ListSavingsGoals(gctx, q, userID); err == nil {
+				goals, goalsOK = g, true
+			}
+			return nil
+		},
+	)
+	if !dashOK {
 		return ""
 	}
+
+	var b strings.Builder
 	fmt.Fprintf(&b, "Periode %s: pemasukan Rp%s, pengeluaran Rp%s, net Rp%s.",
 		dash.Period.Label,
 		formatRupiahPlain(dash.Summary.Income),
 		formatRupiahPlain(dash.Summary.Expense),
 		formatRupiahPlain(dash.Summary.Net),
 	)
-	// Hari ini selalu disertakan: pertanyaan harian ("berapa pengeluaran
-	// hari ini") harus terjawab dari angka backend, termasuk saat nol.
-	if today, err := s.Dashboard(ctx, q, userID, "today"); err == nil {
+	if dash.Summary.Income > 0 {
+		fmt.Fprintf(&b, " Rasio pengeluaran %.0f%% dari pemasukan.", float64(dash.Summary.Expense)/float64(dash.Summary.Income)*100)
+	}
+	if len(dash.TopCategories) > 0 {
+		limit := min(3, len(dash.TopCategories))
+		tops := make([]string, 0, limit)
+		for _, c := range dash.TopCategories[:limit] {
+			tops = append(tops, fmt.Sprintf("%s Rp%s (%.0f%%)", c.Name, formatRupiahPlain(c.Total), c.Percent*100))
+		}
+		fmt.Fprintf(&b, " Kategori pengeluaran teratas: %s.", strings.Join(tops, ", "))
+	}
+	if len(dash.MonthlyTrend) > 0 {
+		start := max(0, len(dash.MonthlyTrend)-3)
+		pts := make([]string, 0, len(dash.MonthlyTrend)-start)
+		for _, p := range dash.MonthlyTrend[start:] {
+			pts = append(pts, fmt.Sprintf("%s masuk Rp%s/keluar Rp%s", p.Month, formatRupiahPlain(p.Income), formatRupiahPlain(p.Expense)))
+		}
+		fmt.Fprintf(&b, " Tren bulanan terakhir: %s.", strings.Join(pts, "; "))
+	}
+	if len(dash.Accounts) > 0 {
+		var balTotal int64
+		accParts := make([]string, 0, len(dash.Accounts))
+		for _, acc := range dash.Accounts {
+			balTotal += acc.Balance
+			accParts = append(accParts, fmt.Sprintf("%s Rp%s", acc.Name, formatRupiahPlain(acc.Balance)))
+		}
+		fmt.Fprintf(&b, " Total saldo Rp%s (%s).", formatRupiahPlain(balTotal), strings.Join(accParts, ", "))
+	}
+	if todayOK {
 		fmt.Fprintf(&b, " Hari ini (%s): pemasukan Rp%s, pengeluaran Rp%s.",
-			today.Period.Label,
-			formatRupiahPlain(today.Summary.Income),
-			formatRupiahPlain(today.Summary.Expense),
+			todayPer.Label,
+			formatRupiahPlain(todaySum.Income),
+			formatRupiahPlain(todaySum.Expense),
 		)
 	}
 	if dash.Budget != nil {
@@ -256,8 +382,73 @@ func (s *Service) financialContext(ctx context.Context, q *generated.Queries, us
 			formatRupiahPlain(dash.Budget.OverallLimit-dash.Budget.Spent),
 			float64(dash.Budget.Spent)/float64(dash.Budget.OverallLimit)*100,
 		)
+		var exceeded, warnings []string
+		for _, cat := range dash.Budget.Categories {
+			switch cat.Status {
+			case "exceeded":
+				exceeded = append(exceeded, fmt.Sprintf("%s lebih Rp%s", cat.Name, formatRupiahPlain(cat.Spent-cat.Limit)))
+			case "warning":
+				warnings = append(warnings, fmt.Sprintf("%s %.0f%%", cat.Name, cat.Percent*100))
+			}
+		}
+		if len(exceeded) > 0 {
+			fmt.Fprintf(&b, " Kategori melebihi budget: %s.", strings.Join(exceeded, ", "))
+		}
+		if len(warnings) > 0 {
+			fmt.Fprintf(&b, " Kategori mendekati batas: %s.", strings.Join(warnings, ", "))
+		}
 	}
-	if goals, err := s.ListSavingsGoals(ctx, q, userID); err == nil && len(goals) > 0 {
+	if compOK {
+		fmt.Fprintf(&b, " Pembanding %s: pengeluaran Rp%s (selisih Rp%s).",
+			comp.Previous.Label,
+			formatRupiahPlain(comp.Prior.Expense),
+			formatRupiahPlain(comp.Delta.Expense),
+		)
+		var movers []string
+		for _, c := range comp.Categories {
+			if c.Delta > 0 && len(movers) < 3 {
+				movers = append(movers, fmt.Sprintf("%s +Rp%s", c.Name, formatRupiahPlain(c.Delta)))
+			}
+		}
+		if len(movers) > 0 {
+			fmt.Fprintf(&b, " Kenaikan kategori: %s.", strings.Join(movers, ", "))
+		}
+	}
+	if unusualOK && unusual.SufficientData && len(unusual.Findings) > 0 {
+		var uNames []string
+		for _, f := range unusual.Findings {
+			uNames = append(uNames, fmt.Sprintf("%s (Rp%s vs median Rp%s)", f.CategoryName, formatRupiahPlain(f.CurrentAmount), formatRupiahPlain(f.BaselineMedian)))
+		}
+		fmt.Fprintf(&b, " Anomali pengeluaran: %s.", strings.Join(uNames, ", "))
+	}
+	if invsOK && len(invs) > 0 {
+		var paySum, recSum int64
+		var payCount, recCount, overdueCount int
+		for _, inv := range invs {
+			if inv.Direction == "payable" {
+				payCount++
+				paySum += inv.Amount
+			} else {
+				recCount++
+				recSum += inv.Amount
+			}
+			if inv.IsOverdue {
+				overdueCount++
+			}
+		}
+		fmt.Fprintf(&b, " Invoice belum dibayar: %d tagihan bayar (Rp%s), %d invoice klien (Rp%s), %d lewat jatuh tempo.",
+			payCount, formatRupiahPlain(paySum), recCount, formatRupiahPlain(recSum), overdueCount)
+	}
+	if fcOK {
+		fmt.Fprintf(&b, " Estimasi cash flow %s: masuk Rp%s, keluar Rp%s, net Rp%s (basis %d bulan).",
+			fc.Period.Label,
+			formatRupiahPlain(fc.EstimatedIncome),
+			formatRupiahPlain(fc.EstimatedExpense),
+			formatRupiahPlain(fc.EstimatedNet),
+			fc.MonthsAnalyzed,
+		)
+	}
+	if goalsOK && len(goals) > 0 {
 		var saved, target int64
 		for _, g := range goals {
 			saved += g.Saved
@@ -271,8 +462,36 @@ func (s *Service) financialContext(ctx context.Context, q *generated.Queries, us
 
 func (s *Service) interpret(ctx context.Context, q *generated.Queries, userID uuid.UUID, conversationID pgtype.UUID, text string) (ai.Intent, []string) {
 	trace := []string{"intent"}
-	categories, _ := s.ListCategories(ctx, q, userID, "")
-	accounts, _ := s.ListAccounts(ctx, q, userID)
+	if s.AI == nil || !s.AI.Available() {
+		return heuristicIntent(text, s.Now()), trace
+	}
+
+	var (
+		categories       []CategoryDTO
+		accounts         []AccountDTO
+		financialContext string
+		history          []ai.HistoryEntry
+	)
+	_ = s.runParallel(ctx, q,
+		func(gctx context.Context) error {
+			categories, _ = s.ListCategories(gctx, q, userID, "")
+			return nil
+		},
+		func(gctx context.Context) error {
+			accounts, _ = s.ListAccounts(gctx, q, userID)
+			return nil
+		},
+		func(gctx context.Context) error {
+			financialContext = s.financialContext(gctx, q, userID)
+			return nil
+		},
+		func(gctx context.Context) error {
+			if conversationID.Valid {
+				history = s.threadHistory(gctx, q, userID, conversationID, text)
+			}
+			return nil
+		},
+	)
 
 	categoryNames := make([]string, 0, len(categories))
 	for _, c := range categories {
@@ -283,28 +502,23 @@ func (s *Service) interpret(ctx context.Context, q *generated.Queries, userID uu
 		accountNames = append(accountNames, a.Name)
 	}
 
-	if s.AI != nil && s.AI.Available() {
-		// Backend-computed numbers for grounded consultation answers
-		// (Ai_intent.md §5/§6) — diambil hanya saat AI aktif.
-		financialContext := s.financialContext(ctx, q, userID)
-		aiCtx, cancel := context.WithTimeout(ctx, s.Cfg.AITimeout)
-		defer cancel()
-		intent, err := s.AI.ExtractIntent(aiCtx, text, ai.Context{
-			Categories: categoryNames,
-			Accounts:   accountNames,
-			Today:      s.NowUTC(),
-			Financial:  financialContext,
-			History:    s.threadHistory(ctx, q, userID, conversationID, text),
-		})
-		if err == nil {
-			trace = append(trace, "ai")
-			if intent.Confidence <= 0 {
-				intent.Confidence = 0.6
-			}
-			return intent, trace
+	aiCtx, cancel := context.WithTimeout(ctx, s.Cfg.AITimeout)
+	defer cancel()
+	intent, err := s.AI.ExtractIntent(aiCtx, text, ai.Context{
+		Categories: categoryNames,
+		Accounts:   accountNames,
+		Today:      s.NowUTC(),
+		Financial:  financialContext,
+		History:    history,
+	})
+	if err == nil {
+		trace = append(trace, "ai")
+		if intent.Confidence <= 0 {
+			intent.Confidence = 0.6
 		}
-		trace = append(trace, "ai_fallback")
+		return intent, trace
 	}
+	trace = append(trace, "ai_fallback")
 	return heuristicIntent(text, s.Now()), trace
 }
 
@@ -334,10 +548,14 @@ func (s *Service) threadHistory(ctx context.Context, q *generated.Queries, userI
 		if row.Content == nil || strings.TrimSpace(*row.Content) == "" {
 			continue
 		}
-		history = append(history, ai.HistoryEntry{
+		entry := ai.HistoryEntry{
 			Role: row.Role,
 			Text: strings.TrimSpace(*row.Content),
-		})
+		}
+		if row.Role == "assistant" {
+			entry.Stats = cardStatsDigest(row.Card)
+		}
+		history = append(history, entry)
 	}
 	return history
 }
@@ -357,30 +575,17 @@ func (s *Service) routeIntent(
 		periodRaw, _ = detectPeriodPhrase(strings.ToLower(text), s.Now().Year())
 	}
 
+	readQ := s.poolOr(q)
+
 	switch intent.Kind {
 	case "create_transaction":
 		return s.handleCreate(ctx, q, userID, conversationID, text, intent, source, wc)
 	case "spending_summary":
-		dashboard, err := s.Dashboard(ctx, q, userID, periodRaw)
+		dashboard, err := s.Dashboard(ctx, readQ, userID, periodRaw)
 		if err != nil {
 			return "", Card{}, err
 		}
-		// Jawaban memakai angka hasil backend (Ai_intent.md §6/§11) dan
-		// dibuat ramah, bukan sekadar konfirmasi proses. "Selisih" = net,
-		// istilah yang sama dengan KPI Selisih di Beranda (bukan "Sisa"
-		// yang terdengar seperti sisa budget).
-		tail := "Selisih Rp" + formatRupiahPlain(dashboard.Summary.Net)
-		if dashboard.Summary.Net < 0 {
-			tail = "Defisit Rp" + formatRupiahPlain(-dashboard.Summary.Net)
-		}
-		body := fmt.Sprintf(
-			"Periode %s: pemasukan Rp%s, pengeluaran Rp%s. %s. Rinciannya ada di kartu di bawah.",
-			dashboard.Period.Label,
-			formatRupiahPlain(dashboard.Summary.Income),
-			formatRupiahPlain(dashboard.Summary.Expense),
-			tail,
-		)
-		return body, Card{
+		return formatSpendingSummaryReply(dashboard), Card{
 			Type:       "financial_summary",
 			Title:      "Ringkasan " + dashboard.Period.Label,
 			Summary:    &dashboard.Summary,
@@ -388,38 +593,32 @@ func (s *Service) routeIntent(
 			Categories: dashboard.TopCategories,
 			Trend:      dashboard.MonthlyTrend,
 		}, nil
+	case "spending_comparison":
+		return s.handleSpendingComparison(ctx, readQ, userID, periodRaw)
+	case "unpaid_invoices":
+		return s.handleUnpaidInvoices(ctx, readQ, userID, text, intent)
+	case "cash_flow_forecast":
+		return s.handleCashFlowForecast(ctx, readQ, userID)
 	case "largest_transactions":
-		largest, err := s.LargestTransactions(ctx, q, userID, periodRaw, intent.Type, "", 5)
+		largest, err := s.LargestTransactions(ctx, readQ, userID, periodRaw, intent.Type, "", 5)
 		if err != nil {
 			return "", Card{}, err
 		}
-		body := "Ini transaksi terbesar pada " + largest.Period.Label + "."
-		if len(largest.Items) == 0 {
-			body = "Belum ada transaksi pada periode itu."
-		}
-		return body, Card{
+		return formatLargestTransactionsReply(largest), Card{
 			Type:   "largest_transaction",
 			Title:  "Transaksi terbesar",
 			Period: &largest.Period,
 			Items:  largest.Items,
 		}, nil
 	case "unusual_spending":
-		unusual, err := s.UnusualSpending(ctx, q, userID, periodRaw, "")
+		unusual, err := s.UnusualSpending(ctx, readQ, userID, periodRaw, "")
 		if err != nil {
 			return "", Card{}, err
 		}
-		body := "Tidak ada pengeluaran yang menyimpang pada " + unusual.Period.Label + "."
-		switch {
-		case !unusual.SufficientData:
-			body = "Data belum cukup untuk analisis. " + strings.Join(unusual.Limitations, " ")
-		case len(unusual.Findings) > 0:
-			body = fmt.Sprintf("Ada %d kategori yang menyimpang dari pola %d bulan terakhir.",
-				len(unusual.Findings), unusual.MonthsAnalyzed)
-		}
-		return body, Card{
+		return formatUnusualSpendingReply(unusual), Card{
 			Type:    "unusual_spending",
 			Title:   "Pengeluaran tidak biasa",
-			Body:    body,
+			Body:    "Analisis anomali pengeluaran pada " + unusual.Period.Label + ".",
 			Period:  &unusual.Period,
 			Unusual: &unusual,
 		}, nil
@@ -428,49 +627,31 @@ func (s *Service) routeIntent(
 		if queryText == "" {
 			queryText = text
 		}
-		result, err := s.SearchTransactions(ctx, q, userID, queryText, 10)
+		result, err := s.SearchTransactions(ctx, readQ, userID, queryText, 10)
 		if err != nil {
 			return "", Card{}, err
 		}
-		body := result.Filters.Interpreted
-		if len(result.Items) == 0 {
-			body += ". Tidak ada transaksi yang cocok."
-		}
-		return body, Card{
+		return formatSearchReply(result), Card{
 			Type:  "historical_search",
 			Title: "Hasil pencarian",
-			Body:  body,
+			Body:  result.Filters.Interpreted,
 			Items: result.Items,
 		}, nil
 	case "budget_status":
-		r, err := s.resolvePeriod(ctx, q, userID, periodRaw)
-		if err != nil {
-			return "", Card{}, err
-		}
-		budget, err := s.budgetForPeriod(ctx, q, userID, r)
-		if err != nil {
-			return "", Card{}, err
-		}
-		if budget == nil {
-			return "Kamu belum punya budget untuk " + r.Label + ". Aku bisa bantu sarankan nominalnya.",
-				Card{Type: "recommendation", Title: "Belum ada budget", Body: "Buat budget bulanan agar aku bisa memantau pengeluaranmu."}, nil
-		}
-		return "Sisa budget " + r.Label + " kamu ada di kartu berikut.",
-			Card{Type: "budget_status", Title: "Budget " + r.Label, Budget: budget}, nil
+		return s.handleBudgetStatus(ctx, readQ, userID, periodRaw)
 	case "proposal":
 		return s.handleBudgetProposal(ctx, q, userID, text, intent, periodRaw, wc)
 	case "balance":
-		return s.handleBalance(ctx, q, userID)
+		return s.handleBalance(ctx, readQ, userID)
 	case "delete_transaction":
 		return s.handleDelete(ctx, q, userID, text, intent, periodRaw)
 	case "consultation":
 		// Jawaban grounding-nya dibangun model dari konteks finansial backend;
 		// kosong berarti model tidak yakin — jatuh ke jawaban kapabilitas.
 		if answer := strings.TrimSpace(intent.Answer); answer != "" {
-			// Saran berbasis angka (withCard) ditemani kartu ringkasan:
-			// metrik + chart dari backend, bukan angka karangan model.
+			// Simpan snapshot ringkasan ke kartu internal sebagai konteks statistik.
 			if intent.WithCard {
-				if dashboard, err := s.Dashboard(ctx, q, userID, periodRaw); err == nil {
+				if dashboard, err := s.Dashboard(ctx, readQ, userID, periodRaw); err == nil {
 					return answer, Card{
 						Type:       "financial_summary",
 						Title:      "Ringkasan " + dashboard.Period.Label,
@@ -485,13 +666,418 @@ func (s *Service) routeIntent(
 		}
 		fallthrough
 	default:
-		return "Aku bisa mencatat transaksi, menampilkan ringkasan, mencari riwayat, dan mengecek budget. Contoh: \"catat makan siang 25rb\".",
+		lower := strings.ToLower(text)
+		if strings.Contains(lower, "mutasi") || strings.Contains(lower, "rekonsiliasi") {
+			msg := "FISCA belum mendukung impor atau pencocokan otomatis dengan mutasi bank. Kamu bisa mengecek daftar transaksi yang sudah dicatat di halaman Riwayat."
+			return msg, Card{
+				Type:  "recommendation",
+				Title: "Mutasi bank belum tersedia",
+				Body:  msg,
+			}, nil
+		}
+		return "Aku bisa mencatat transaksi, menampilkan ringkasan, membandingkan pengeluaran, mengecek budget, mengecek invoice belum dibayar, dan memperkirakan cash flow bulan depan. Contoh: \"catat makan siang 25rb\".",
 			Card{
 				Type:  "recommendation",
 				Title: "Mau mulai dari mana?",
-				Body:  "Coba tulis: catat kopi 18rb, pengeluaran bulan ini, atau cari transaksi transportasi.",
+				Body:  "Coba tulis: catat kopi 18rb, mengapa pengeluaran bulan ini meningkat, invoice mana yang belum dibayar, atau estimasi cash flow bulan depan.",
 			}, nil
 	}
+}
+
+func (s *Service) handleSpendingComparison(ctx context.Context, q *generated.Queries, userID uuid.UUID, periodRaw string) (string, Card, error) {
+	var (
+		comp    SpendingComparisonDTO
+		largest LargestTransactionsDTO
+	)
+	if err := s.runParallel(ctx, q,
+		func(gctx context.Context) error {
+			var err error
+			comp, err = s.SpendingComparison(gctx, q, userID, periodRaw)
+			return err
+		},
+		func(gctx context.Context) error {
+			var err error
+			largest, err = s.LargestTransactions(gctx, q, userID, periodRaw, "expense", "", 5)
+			return err
+		},
+	); err != nil {
+		return "", Card{}, err
+	}
+
+	var b strings.Builder
+	switch {
+	case comp.Current.Expense == 0 && comp.Prior.Expense == 0:
+		fmt.Fprintf(&b, "Belum ada pengeluaran tercatat pada %s maupun %s, jadi belum ada perubahan yang bisa dibandingkan.",
+			comp.Period.Label, comp.Previous.Label)
+	case comp.Prior.Expense == 0 && comp.Current.Expense > 0:
+		fmt.Fprintf(&b, "Pengeluaran pada %s tercatat Rp%s, sedangkan %s belum memiliki catatan pengeluaran.",
+			comp.Period.Label, formatRupiahPlain(comp.Current.Expense), comp.Previous.Label)
+	case comp.Delta.Expense > 0:
+		pct := float64(comp.Delta.Expense) / float64(comp.Prior.Expense) * 100
+		fmt.Fprintf(&b, "Pengeluaran %s naik Rp%s (+%.0f%%) dibanding %s, dari Rp%s menjadi Rp%s.",
+			comp.Period.Label,
+			formatRupiahPlain(comp.Delta.Expense),
+			pct,
+			comp.Previous.Label,
+			formatRupiahPlain(comp.Prior.Expense),
+			formatRupiahPlain(comp.Current.Expense),
+		)
+	case comp.Delta.Expense < 0:
+		pct := float64(-comp.Delta.Expense) / float64(comp.Prior.Expense) * 100
+		fmt.Fprintf(&b, "Pengeluaran %s justru turun Rp%s (-%.0f%%) dibanding %s, dari Rp%s menjadi Rp%s.",
+			comp.Period.Label,
+			formatRupiahPlain(-comp.Delta.Expense),
+			pct,
+			comp.Previous.Label,
+			formatRupiahPlain(comp.Prior.Expense),
+			formatRupiahPlain(comp.Current.Expense),
+		)
+	default:
+		fmt.Fprintf(&b, "Pengeluaran %s sama dengan %s sebesar Rp%s.",
+			comp.Period.Label, comp.Previous.Label, formatRupiahPlain(comp.Current.Expense))
+	}
+
+	drivers := make([]CategoryDeltaDTO, 0, len(comp.Categories))
+	for _, cat := range comp.Categories {
+		if cat.Delta > 0 {
+			drivers = append(drivers, cat)
+		}
+	}
+	sort.Slice(drivers, func(i, j int) bool { return drivers[i].Delta > drivers[j].Delta })
+
+	if len(drivers) > 0 {
+		b.WriteString("\n\nKategori pemicu kenaikan terbesar:")
+		limit := min(4, len(drivers))
+		for _, d := range drivers[:limit] {
+			if d.Previous == 0 {
+				fmt.Fprintf(&b, "\n- **%s**: Rp%s (baru tercatat pada periode ini)", d.Name, formatRupiahPlain(d.Current))
+			} else {
+				fmt.Fprintf(&b, "\n- **%s**: naik Rp%s (Rp%s menjadi Rp%s)",
+					d.Name, formatRupiahPlain(d.Delta), formatRupiahPlain(d.Previous), formatRupiahPlain(d.Current))
+			}
+		}
+	} else if len(comp.Categories) > 0 && comp.Current.Expense > 0 {
+		b.WriteString("\n\nKategori pengeluaran terbesar periode ini:")
+		limit := min(3, len(comp.Categories))
+		for _, c := range comp.Categories[:limit] {
+			if c.Current > 0 {
+				fmt.Fprintf(&b, "\n- **%s**: Rp%s", c.Name, formatRupiahPlain(c.Current))
+			}
+		}
+	}
+
+	if len(largest.Items) > 0 {
+		top := largest.Items[0]
+		fmt.Fprintf(&b, "\n\nTransaksi pengeluaran terbesar: **%s** sebesar Rp%s.",
+			top.Description, formatRupiahPlain(top.Amount))
+	}
+
+	return b.String(), Card{
+		Type:       "spending_comparison",
+		Title:      "Perbandingan pengeluaran",
+		Body:       fmt.Sprintf("%s dibanding %s.", comp.Period.Label, comp.Previous.Label),
+		Period:     &comp.Period,
+		Summary:    &comp.Current,
+		Comparison: &comp,
+		Items:      largest.Items,
+	}, nil
+}
+
+func (s *Service) handleUnpaidInvoices(ctx context.Context, q *generated.Queries, userID uuid.UUID, text string, intent ai.Intent) (string, Card, error) {
+	direction := ""
+	switch strings.TrimSpace(intent.Type) {
+	case "payable", "receivable":
+		direction = strings.TrimSpace(intent.Type)
+	default:
+		lower := strings.ToLower(text)
+		hasClient := containsAny(lower, "klien", "piutang", "customer", "pelanggan", "keluar", "receivable")
+		hasBill := containsAny(lower, "tagihan saya", "harus dibayar", "payable", "vendor")
+		if hasClient && !hasBill {
+			direction = "receivable"
+		} else if hasBill && !hasClient {
+			direction = "payable"
+		}
+	}
+
+	items, err := s.ListInvoices(ctx, q, userID, ListInvoicesInput{
+		Direction: direction,
+		Status:    "unpaid",
+		Limit:     50,
+	})
+	if err != nil {
+		return "", Card{}, err
+	}
+	if len(items) == 0 {
+		msg := "Tidak ada invoice atau tagihan yang belum dibayar saat ini."
+		return msg, Card{
+			Type:     "invoice_list",
+			Title:    "Invoice belum dibayar",
+			Body:     msg,
+			Currency: "IDR",
+			Invoices: []InvoiceDTO{},
+		}, nil
+	}
+
+	var payCount, recCount, overdueCount int
+	var payTotal, recTotal int64
+	for _, inv := range items {
+		if inv.Direction == "payable" {
+			payCount++
+			payTotal += inv.Amount
+		} else {
+			recCount++
+			recTotal += inv.Amount
+		}
+		if inv.IsOverdue {
+			overdueCount++
+		}
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "Ada %d invoice belum dibayar (total Rp%s).",
+		len(items), formatRupiahPlain(payTotal+recTotal))
+	if payCount > 0 {
+		fmt.Fprintf(&b, " Tagihan harus dibayar: %d (Rp%s).", payCount, formatRupiahPlain(payTotal))
+	}
+	if recCount > 0 {
+		fmt.Fprintf(&b, " Invoice ke klien: %d (Rp%s).", recCount, formatRupiahPlain(recTotal))
+	}
+	if overdueCount > 0 {
+		fmt.Fprintf(&b, " %d di antaranya sudah lewat jatuh tempo.", overdueCount)
+	}
+
+	limit := min(8, len(items))
+	for _, inv := range items[:limit] {
+		dirLabel := "Tagihan"
+		if inv.Direction == "receivable" {
+			dirLabel = "Piutang"
+		}
+		dueNote := "jatuh tempo " + inv.DueDate
+		switch {
+		case inv.DaysUntilDue < 0:
+			dueNote = fmt.Sprintf("lewat %d hari (%s)", -inv.DaysUntilDue, inv.DueDate)
+		case inv.DaysUntilDue == 0:
+			dueNote = "jatuh tempo hari ini"
+		}
+		fmt.Fprintf(&b, "\n- **%s** (%s, %s): Rp%s, %s",
+			inv.Counterparty, inv.Description, dirLabel, formatRupiahPlain(inv.Amount), dueNote)
+	}
+	if len(items) > limit {
+		fmt.Fprintf(&b, "\n\nMenampilkan %d dari %d invoice. Kelola atau tandai lunas di halaman Tagihan & Invoice.", limit, len(items))
+	} else {
+		b.WriteString("\n\nUntuk mencatat pelunasan, buka halaman Tagihan & Invoice.")
+	}
+
+	return b.String(), Card{
+		Type:     "invoice_list",
+		Title:    "Invoice belum dibayar",
+		Body:     fmt.Sprintf("%d belum lunas (%d lewat jatuh tempo).", len(items), overdueCount),
+		Amount:   payTotal + recTotal,
+		Currency: "IDR",
+		Invoices: items,
+	}, nil
+}
+
+func (s *Service) handleCashFlowForecast(ctx context.Context, q *generated.Queries, userID uuid.UUID) (string, Card, error) {
+	fc, err := s.CashFlowForecast(ctx, q, userID)
+	if err != nil {
+		return "", Card{}, err
+	}
+
+	var b strings.Builder
+	netLabel := "surplus Rp" + formatRupiahPlain(fc.EstimatedNet)
+	if fc.EstimatedNet < 0 {
+		netLabel = "defisit Rp" + formatRupiahPlain(-fc.EstimatedNet)
+	}
+	fmt.Fprintf(&b, "Estimasi cash flow %s: pemasukan Rp%s, pengeluaran Rp%s, perkiraan %s.",
+		fc.Period.Label,
+		formatRupiahPlain(fc.EstimatedIncome),
+		formatRupiahPlain(fc.EstimatedExpense),
+		netLabel,
+	)
+
+	if fc.MonthsAnalyzed > 0 {
+		fmt.Fprintf(&b, "\n\n- **Rata-rata historis (%d bulan)**: masuk Rp%s, keluar Rp%s per bulan",
+			fc.MonthsAnalyzed, formatRupiahPlain(fc.BaselineIncome), formatRupiahPlain(fc.BaselineExpense))
+	} else {
+		b.WriteString("\n\n- **Rata-rata historis**: belum ada transaksi pemasukan atau pengeluaran yang bisa dijadikan acuan")
+	}
+	if fc.ScheduledReceivables > 0 || fc.ScheduledPayables > 0 {
+		fmt.Fprintf(&b, "\n- **Invoice jatuh tempo %s**: tagihan masuk Rp%s, invoice klien Rp%s",
+			fc.Period.Label, formatRupiahPlain(fc.ScheduledPayables), formatRupiahPlain(fc.ScheduledReceivables))
+	}
+	if fc.OverduePayables > 0 || fc.OverdueReceivables > 0 {
+		fmt.Fprintf(&b, "\n- **Invoice lewat jatuh tempo**: tagihan Rp%s, piutang klien Rp%s",
+			formatRupiahPlain(fc.OverduePayables), formatRupiahPlain(fc.OverdueReceivables))
+	}
+	if len(fc.Assumptions) > 0 {
+		fmt.Fprintf(&b, "\n\nDasar hitungan: %s", fc.Assumptions[0])
+	}
+	if len(fc.Limitations) > 0 {
+		fmt.Fprintf(&b, "\n\nCatatan: %s", fc.Limitations[0])
+	}
+
+	summary := SummaryDTO{
+		Income:  fc.EstimatedIncome,
+		Expense: fc.EstimatedExpense,
+		Net:     fc.EstimatedNet,
+	}
+	return b.String(), Card{
+		Type:     "cash_flow_forecast",
+		Title:    "Estimasi cash flow " + fc.Period.Label,
+		Body:     fmt.Sprintf("Berdasarkan %d bulan data dan invoice jatuh tempo %s.", fc.MonthsAnalyzed, fc.Period.Label),
+		Period:   &fc.Period,
+		Summary:  &summary,
+		Forecast: &fc,
+	}, nil
+}
+
+func (s *Service) handleBudgetStatus(ctx context.Context, q *generated.Queries, userID uuid.UUID, periodRaw string) (string, Card, error) {
+	r, err := s.resolvePeriod(ctx, q, userID, periodRaw)
+	if err != nil {
+		return "", Card{}, err
+	}
+	var (
+		budget    *BudgetDTO
+		breakdown []CategorySpendDTO
+	)
+	if err := s.runParallel(ctx, q,
+		func(gctx context.Context) error {
+			var err error
+			budget, err = s.budgetForPeriod(gctx, q, userID, r)
+			return err
+		},
+		func(gctx context.Context) error {
+			var err error
+			breakdown, err = s.categoryBreakdown(gctx, q, userID, r)
+			return err
+		},
+	); err != nil {
+		return "", Card{}, err
+	}
+	if budget == nil {
+		return "Kamu belum punya budget untuk " + r.Label + ". Aku bisa bantu sarankan nominalnya.",
+			Card{Type: "recommendation", Title: "Belum ada budget", Body: "Buat budget bulanan agar aku bisa memantau pengeluaranmu."}, nil
+	}
+	allocated := make(map[string]struct{}, len(budget.Categories))
+	var exceeded, warnings []BudgetCategoryStatus
+	for _, cat := range budget.Categories {
+		allocated[cat.CategoryID] = struct{}{}
+		switch cat.Status {
+		case "exceeded":
+			exceeded = append(exceeded, cat)
+		case "warning":
+			warnings = append(warnings, cat)
+		}
+	}
+
+	var unbudgeted []CategorySpendDTO
+	if len(budget.Categories) > 0 || budget.Remaining < 0 {
+		for _, spend := range breakdown {
+			if spend.Total <= 0 {
+				continue
+			}
+			if spend.CategoryID == nil {
+				unbudgeted = append(unbudgeted, spend)
+				continue
+			}
+			if _, ok := allocated[*spend.CategoryID]; !ok {
+				unbudgeted = append(unbudgeted, spend)
+			}
+		}
+	}
+
+	offBudgetItems := make([]TransactionDTO, 0, 5)
+	addCategoryItems := func(catID string) {
+		if len(offBudgetItems) >= 5 {
+			return
+		}
+		if res, txErr := s.LargestTransactions(ctx, q, userID, periodRaw, "expense", catID, 3); txErr == nil {
+			for _, tx := range res.Items {
+				if len(offBudgetItems) >= 5 {
+					break
+				}
+				offBudgetItems = append(offBudgetItems, tx)
+			}
+		}
+	}
+	for _, cat := range exceeded {
+		addCategoryItems(cat.CategoryID)
+	}
+	if len(budget.Categories) > 0 {
+		for _, cat := range unbudgeted {
+			if cat.CategoryID != nil {
+				addCategoryItems(*cat.CategoryID)
+			}
+		}
+	}
+	if len(offBudgetItems) == 0 && budget.Remaining < 0 {
+		if res, txErr := s.LargestTransactions(ctx, q, userID, periodRaw, "expense", "", 5); txErr == nil {
+			offBudgetItems = res.Items
+		}
+	}
+
+	var b strings.Builder
+	switch {
+	case len(exceeded) > 0:
+		fmt.Fprintf(&b, "Pada %s ada %d kategori yang melebihi anggaran (total terpakai Rp%s dari batas Rp%s):",
+			r.Label, len(exceeded), formatRupiahPlain(budget.Spent), formatRupiahPlain(budget.OverallLimit))
+		for _, cat := range exceeded {
+			fmt.Fprintf(&b, "\n- **%s**: terpakai Rp%s dari batas Rp%s (lebih Rp%s)",
+				cat.Name, formatRupiahPlain(cat.Spent), formatRupiahPlain(cat.Limit), formatRupiahPlain(cat.Spent-cat.Limit))
+		}
+	case budget.Remaining < 0:
+		fmt.Fprintf(&b, "Budget keseluruhan %s terlampaui sebesar Rp%s (terpakai Rp%s dari batas Rp%s).",
+			r.Label, formatRupiahPlain(-budget.Remaining), formatRupiahPlain(budget.Spent), formatRupiahPlain(budget.OverallLimit))
+	case len(unbudgeted) > 0 && len(budget.Categories) > 0:
+		fmt.Fprintf(&b, "Belum ada kategori anggaran yang terlampaui pada %s, tetapi ada pengeluaran di kategori yang belum dianggarkan:", r.Label)
+	case len(warnings) > 0:
+		fmt.Fprintf(&b, "Belum ada kategori yang terlampaui pada %s, tetapi %d kategori mendekati batas (terpakai Rp%s dari Rp%s):",
+			r.Label, len(warnings), formatRupiahPlain(budget.Spent), formatRupiahPlain(budget.OverallLimit))
+	default:
+		fmt.Fprintf(&b, "Semua pengeluaran pada %s masih sesuai anggaran: terpakai Rp%s dari batas Rp%s, sisa Rp%s.",
+			r.Label, formatRupiahPlain(budget.Spent), formatRupiahPlain(budget.OverallLimit), formatRupiahPlain(budget.Remaining))
+	}
+
+	if len(warnings) > 0 && len(exceeded) == 0 {
+		if len(unbudgeted) > 0 {
+			b.WriteString("\n\nKategori mendekati batas:")
+		}
+		for _, cat := range warnings {
+			fmt.Fprintf(&b, "\n- **%s**: terpakai Rp%s dari batas Rp%s (%.0f%%)",
+				cat.Name, formatRupiahPlain(cat.Spent), formatRupiahPlain(cat.Limit), cat.Percent*100)
+		}
+	}
+
+	if len(budget.Categories) > 0 && len(unbudgeted) > 0 {
+		if len(exceeded) > 0 || budget.Remaining < 0 {
+			b.WriteString("\n\nPengeluaran di luar alokasi kategori:")
+		}
+		limit := min(4, len(unbudgeted))
+		for _, u := range unbudgeted[:limit] {
+			fmt.Fprintf(&b, "\n- **%s**: Rp%s (belum ada alokasi anggaran)", u.Name, formatRupiahPlain(u.Total))
+		}
+	}
+	if len(offBudgetItems) > 0 && (len(exceeded) > 0 || len(unbudgeted) > 0 || budget.Remaining < 0) {
+		b.WriteString("\n\nTransaksi terkait terbesar:")
+		limit := min(3, len(offBudgetItems))
+		for _, item := range offBudgetItems[:limit] {
+			fmt.Fprintf(&b, "\n- **%s** (%s): Rp%s", item.Description, shortISODate(item.OccurredAt), formatRupiahPlain(item.Amount))
+		}
+	}
+
+	var cardUnbudgeted []CategorySpendDTO
+	if len(budget.Categories) > 0 {
+		cardUnbudgeted = unbudgeted
+	}
+
+	return b.String(), Card{
+		Type:       "budget_status",
+		Title:      "Budget " + r.Label,
+		Budget:     budget,
+		Categories: cardUnbudgeted,
+		Items:      offBudgetItems,
+	}, nil
 }
 
 func (s *Service) handleCreate(ctx context.Context, q *generated.Queries, userID uuid.UUID, conversationID pgtype.UUID, text string, intent ai.Intent, source string, wc WriteContext) (string, Card, error) {
@@ -529,6 +1115,15 @@ func (s *Service) handleCreate(ctx context.Context, q *generated.Queries, userID
 		if amount, ok := parseAmountFromText(text); ok {
 			input.Amount = amount
 		}
+	}
+	// Reconcile with the raw text whenever it states explicit money: a
+	// multi-item sentence that did not split ("makan nasgor15rb minum6rb")
+	// used to keep only the model's first amount and silently dropped the
+	// rest. The message text, not the model, is the source of truth for
+	// money (plan.md: only deterministic code writes rows); the model's
+	// amount stays as the fallback when the text states no parseable sum.
+	if amount, ok := parseAmountFromText(text); ok && amount > input.Amount {
+		input.Amount = amount
 	}
 	// Day references ("kemarin", "tgl 15") set occurredAt in the user's zone
 	// and never leak into the description.
@@ -717,7 +1312,15 @@ func (s *Service) handleDelete(ctx context.Context, q *generated.Queries, userID
 	if queryText == "" {
 		queryText = text
 	}
-	candidates, filters, err := s.deleteCandidates(ctx, q, userID, queryText, periodRaw, intent.Amount, 5)
+	amount := intent.Amount
+	if amount <= 0 {
+		if parsed, ok := parseExplicitMoneyAmount(queryText); ok {
+			amount = parsed
+		} else if parsed, ok := parseExplicitMoneyAmount(text); ok {
+			amount = parsed
+		}
+	}
+	candidates, filters, err := s.deleteCandidates(ctx, q, userID, queryText, periodRaw, amount, 5)
 	if err != nil {
 		return "", Card{}, err
 	}
@@ -731,7 +1334,8 @@ func (s *Service) handleDelete(ctx context.Context, q *generated.Queries, userID
 			}, nil
 	case len(candidates) == 1:
 		tx := candidates[0]
-		return "Ini transaksi yang kamu maksud. Periksa dulu, lalu tekan Hapus di kartu untuk membatalkannya.",
+		return fmt.Sprintf("Transaksi ditemukan: **%s** sebesar Rp%s (%s). Periksa detail di bawah, lalu tekan Hapus transaksi untuk membatalkannya.",
+				tx.Description, formatRupiahPlain(tx.Amount), shortISODate(tx.OccurredAt)),
 			Card{
 				Type:        "delete_confirmation",
 				Title:       "Hapus transaksi?",
@@ -739,7 +1343,7 @@ func (s *Service) handleDelete(ctx context.Context, q *generated.Queries, userID
 				Transaction: &tx,
 			}, nil
 	default:
-		return fmt.Sprintf("Ada %d transaksi yang cocok. Sebutkan yang paling tepat berdasarkan nominal atau tanggalnya.", len(candidates)),
+		return formatDeleteCandidatesReply(candidates),
 			Card{
 				Type:  "historical_search",
 				Title: "Kandidat transaksi",
@@ -750,11 +1354,9 @@ func (s *Service) handleDelete(ctx context.Context, q *generated.Queries, userID
 }
 
 // deleteCandidates finds the active transactions a delete_transaction intent
-// points at. Matching stays deterministic (Ai_intent.md: AI never picks the
-// victim): structured filters first (period, type, amounts), then the
-// leftover keyword as a whole phrase, then its longest word when the phrase
-// is not a substring of any description. Voided rows never match because
-// ListTransactions only returns status='active'.
+// points at. Structured filters (period, type, amounts) narrow first, then
+// whole phrase match, then token-overlap scoring. When filters fail to match any
+// row it returns empty instead of dumping unrelated transactions.
 func (s *Service) deleteCandidates(ctx context.Context, q *generated.Queries, userID uuid.UUID, raw, periodRaw string, amount int64, limit int) ([]TransactionDTO, SearchFilters, error) {
 	filters, err := s.ParseSearch(ctx, q, userID, raw)
 	if err != nil {
@@ -787,21 +1389,34 @@ func (s *Service) deleteCandidates(ctx context.Context, q *generated.Queries, us
 		if len(page.Items) > 0 {
 			return page.Items, filters, nil
 		}
-		if word := longestWord(filters.Text); word != "" && word != filters.Text {
-			byWord := base
-			byWord.Q = word
-			page, err := s.ListTransactions(ctx, q, userID, byWord)
-			if err != nil {
-				return nil, SearchFilters{}, err
-			}
-			if len(page.Items) > 0 {
-				return page.Items, filters, nil
-			}
+
+		// Multi-word queries like "pembelian jam tangan fossil" may contain an
+		// extra descriptor not stored in the DB description; score recent rows
+		// matching structured filters by token overlap instead.
+		pool := base
+		pool.Limit = 50
+		candidates, err := s.ListTransactions(ctx, q, userID, pool)
+		if err != nil {
+			return nil, SearchFilters{}, err
 		}
+		matched := scoreDeleteCandidates(candidates.Items, filters.Text, limit)
+		if len(matched) > 0 {
+			return matched, filters, nil
+		}
+		return nil, filters, nil
 	}
 
-	// No keyword, or nothing matched: the filtered recent list still gives
-	// the user a concrete candidate set to pick from (or an honest empty).
+	hasConstraint := filters.Type != "" || filters.CategoryID != "" || filters.Period != "" ||
+		filters.MinAmount != nil || filters.MaxAmount != nil
+	if !hasConstraint {
+		// Unconstrained "hapus transaksi": return at most recent limit for user choice.
+		page, err := s.ListTransactions(ctx, q, userID, base)
+		if err != nil {
+			return nil, SearchFilters{}, err
+		}
+		return page.Items, filters, nil
+	}
+
 	page, err := s.ListTransactions(ctx, q, userID, base)
 	if err != nil {
 		return nil, SearchFilters{}, err
@@ -809,19 +1424,53 @@ func (s *Service) deleteCandidates(ctx context.Context, q *generated.Queries, us
 	return page.Items, filters, nil
 }
 
-// longestWord returns the longest whitespace-separated word (at least three
-// runes) of a search phrase, used as the fallback delete-match keyword.
-func longestWord(text string) string {
-	best := ""
-	for _, word := range strings.Fields(text) {
-		if len([]rune(word)) < 3 {
-			continue
+// scoreDeleteCandidates ranks active rows by how many keywords from query
+// appear in description/category/merchant, returning only highest-scoring rows.
+func scoreDeleteCandidates(items []TransactionDTO, query string, limit int) []TransactionDTO {
+	tokens := meaningfulTokens(query)
+	if len(tokens) == 0 {
+		return nil
+	}
+	type scored struct {
+		item  TransactionDTO
+		score int
+	}
+	var hits []scored
+	bestScore := 0
+	for _, item := range items {
+		hay := strings.ToLower(item.Description)
+		if item.CategoryName != nil {
+			hay += " " + strings.ToLower(*item.CategoryName)
 		}
-		if len([]rune(word)) > len([]rune(best)) {
-			best = word
+		if item.MerchantName != nil {
+			hay += " " + strings.ToLower(*item.MerchantName)
+		}
+		score := 0
+		for _, tok := range tokens {
+			if strings.Contains(hay, tok) {
+				score++
+			}
+		}
+		if score > 0 {
+			if score > bestScore {
+				bestScore = score
+			}
+			hits = append(hits, scored{item: item, score: score})
 		}
 	}
-	return best
+	if bestScore == 0 {
+		return nil
+	}
+	out := make([]TransactionDTO, 0, min(limit, len(hits)))
+	for _, h := range hits {
+		if h.score == bestScore {
+			out = append(out, h.item)
+			if len(out) >= limit {
+				break
+			}
+		}
+	}
+	return out
 }
 
 func (s *Service) clarify(ctx context.Context, q *generated.Queries, userID uuid.UUID, conversationID pgtype.UUID, input CreateTransactionInput, missing []string, body string) (string, Card, error) {
@@ -864,6 +1513,9 @@ func (s *Service) tryResolveDraft(
 	for _, marker := range []string{
 		"berapa", "cari", "riwayat", "budget", "anggaran", "ringkasan", "total",
 		"paling besar", "termahal", "terbesar", "tampilkan", "lihat daftar",
+		"mengapa", "kenapa", "naik", "meningkat", "invoice", "faktur", "tagihan",
+		"estimasi", "proyeksi", "prediksi", "cash flow", "arus kas", "mutasi",
+		"bulan depan",
 		// Pertanyaan/baru (cek saldo, hapus transaksi, cek transaksi) tidak
 		// boleh tertelan draft pencatatan yang masih menunggu.
 		"cek", "hapus", "saldo",
@@ -1171,21 +1823,37 @@ func (s *Service) DeleteConversation(ctx context.Context, q *generated.Queries, 
 func heuristicIntent(text string, now time.Time) ai.Intent {
 	lower := strings.ToLower(text)
 	intent := ai.Intent{Kind: "unknown", Confidence: 0.55}
+	words := wordSet(lower)
 
 	// Aksi atas data diprioritaskan agar tidak tertelan kata kerja lain:
 	// "hapus transaksi beli pulsa" jangan jatuh ke create_transaction hanya
 	// karena kata "beli"; "berapa saldo" jangan jadi spending_summary.
 	switch {
+	case strings.Contains(lower, "mutasi") || strings.Contains(lower, "rekonsiliasi"):
+		intent.Kind = "unknown"
 	case strings.Contains(lower, "hapus"), strings.Contains(lower, "buang"),
 		strings.Contains(lower, "hilangkan"), strings.Contains(lower, "batalkan"):
 		intent.Kind = "delete_transaction"
 		intent.Query = text
+	case strings.Contains(lower, "invoice"), strings.Contains(lower, "faktur"),
+		strings.Contains(lower, "piutang"), strings.Contains(lower, "jatuh tempo"),
+		strings.Contains(lower, "belum dibayar"), strings.Contains(lower, "belum lunas"),
+		(strings.Contains(lower, "tagihan") && !hasAnyWord(words, "bayar", "catat", "beli")):
+		intent.Kind = "unpaid_invoices"
+	case strings.Contains(lower, "estimasi"), strings.Contains(lower, "proyeksi"),
+		strings.Contains(lower, "prediksi"), strings.Contains(lower, "perkiraan"),
+		strings.Contains(lower, "forecast"),
+		(strings.Contains(lower, "bulan depan") &&
+			(strings.Contains(lower, "cash flow") || strings.Contains(lower, "arus kas") ||
+				strings.Contains(lower, "keuangan") || strings.Contains(lower, "pengeluaran") ||
+				strings.Contains(lower, "pemasukan"))):
+		intent.Kind = "cash_flow_forecast"
 	case strings.Contains(lower, "saldo"):
 		intent.Kind = "balance"
 	default:
 		createWords := []string{"catat", "beli", "bayar", "jajan", "makan", "minum", "terima", "gaji", "tambah", "abis", "keluar", "transfer", "nabung", "pindah"}
 		for _, word := range createWords {
-			if strings.Contains(lower, word) {
+			if _, ok := words[word]; ok {
 				intent.Kind = "create_transaction"
 				break
 			}
@@ -1195,8 +1863,17 @@ func heuristicIntent(text string, now time.Time) ai.Intent {
 		case strings.Contains(lower, "paling besar"), strings.Contains(lower, "termahal"), strings.Contains(lower, "terbesar"):
 			intent.Kind = "largest_transactions"
 		case strings.Contains(lower, "tidak biasa"), strings.Contains(lower, "menyimpang"),
-			strings.Contains(lower, "aneh"), strings.Contains(lower, "unusual"):
+			strings.Contains(lower, "aneh"), strings.Contains(lower, "unusual"), strings.Contains(lower, "anomali"):
 			intent.Kind = "unusual_spending"
+		case ((strings.Contains(lower, "mengapa") || strings.Contains(lower, "kenapa") ||
+			strings.Contains(lower, "penyebab") || strings.Contains(lower, "banding")) &&
+			(strings.Contains(lower, "naik") || strings.Contains(lower, "meningkat") ||
+				strings.Contains(lower, "turun") || strings.Contains(lower, "melonjak") ||
+				strings.Contains(lower, "pengeluaran") || strings.Contains(lower, "bulan lalu"))) ||
+			(strings.Contains(lower, "pengeluaran") &&
+				(strings.Contains(lower, "naik") || strings.Contains(lower, "meningkat") ||
+					strings.Contains(lower, "melonjak") || strings.Contains(lower, "turun"))):
+			intent.Kind = "spending_comparison"
 		case strings.Contains(lower, "cari"), strings.Contains(lower, "riwayat"),
 			strings.Contains(lower, "cek transaksi"), strings.Contains(lower, "lihat transaksi"),
 			strings.Contains(lower, "daftar transaksi"):
@@ -1235,6 +1912,35 @@ func heuristicIntent(text string, now time.Time) ai.Intent {
 	intent.Description = cleanDescription(text)
 	intent.Period, _ = detectPeriodPhrase(lower, now.Year())
 	return intent
+}
+
+func wordSet(lower string) map[string]struct{} {
+	tokens := strings.FieldsFunc(lower, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	set := make(map[string]struct{}, len(tokens))
+	for _, tok := range tokens {
+		set[tok] = struct{}{}
+	}
+	return set
+}
+
+func containsAny(text string, needles ...string) bool {
+	for _, n := range needles {
+		if strings.Contains(text, n) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasAnyWord(words map[string]struct{}, targets ...string) bool {
+	for _, t := range targets {
+		if _, ok := words[t]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 func cleanDescription(text string) string {
@@ -1283,3 +1989,227 @@ func firstLine(text string, max int) string {
 }
 
 func strPtr(s string) *string { return &s }
+
+func formatSpendingSummaryReply(dashboard DashboardDTO) string {
+	tail := "Selisih Rp" + formatRupiahPlain(dashboard.Summary.Net)
+	if dashboard.Summary.Net < 0 {
+		tail = "Defisit Rp" + formatRupiahPlain(-dashboard.Summary.Net)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Periode %s: pemasukan Rp%s, pengeluaran Rp%s, %s.",
+		dashboard.Period.Label,
+		formatRupiahPlain(dashboard.Summary.Income),
+		formatRupiahPlain(dashboard.Summary.Expense),
+		tail,
+	)
+	if dashboard.Summary.Income > 0 {
+		fmt.Fprintf(&b, " Rasio pengeluaran %.0f%% dari pemasukan.",
+			float64(dashboard.Summary.Expense)/float64(dashboard.Summary.Income)*100)
+	}
+	if len(dashboard.TopCategories) > 0 {
+		b.WriteString("\n\nPengeluaran per kategori teratas:")
+		limit := min(4, len(dashboard.TopCategories))
+		for _, c := range dashboard.TopCategories[:limit] {
+			fmt.Fprintf(&b, "\n- **%s**: Rp%s (%.0f%%)", c.Name, formatRupiahPlain(c.Total), c.Percent*100)
+		}
+	}
+	return b.String()
+}
+
+func formatLargestTransactionsReply(largest LargestTransactionsDTO) string {
+	if len(largest.Items) == 0 {
+		return "Belum ada transaksi pada " + largest.Period.Label + "."
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Transaksi terbesar pada %s:", largest.Period.Label)
+	for _, item := range largest.Items {
+		cat := "Tanpa kategori"
+		if item.CategoryName != nil && *item.CategoryName != "" {
+			cat = *item.CategoryName
+		}
+		fmt.Fprintf(&b, "\n- **%s** (%s, %s): Rp%s",
+			item.Description, cat, shortISODate(item.OccurredAt), formatRupiahPlain(item.Amount))
+	}
+	return b.String()
+}
+
+func formatUnusualSpendingReply(unusual UnusualSpendingDTO) string {
+	if !unusual.SufficientData {
+		return "Data belum cukup untuk analisis. " + strings.Join(unusual.Limitations, " ")
+	}
+	if len(unusual.Findings) == 0 {
+		return "Tidak ada pengeluaran yang menyimpang pada " + unusual.Period.Label + "."
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Ada %d kategori yang menyimpang dari pola %d bulan terakhir:",
+		len(unusual.Findings), unusual.MonthsAnalyzed)
+	for _, f := range unusual.Findings {
+		fmt.Fprintf(&b, "\n- **%s**: %s", f.CategoryName, f.Message)
+	}
+	return b.String()
+}
+
+func formatSearchReply(result SearchResult) string {
+	if len(result.Items) == 0 {
+		return result.Filters.Interpreted + ". Tidak ada transaksi yang cocok."
+	}
+	var total int64
+	for _, item := range result.Items {
+		total += item.Amount
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s: ditemukan %d transaksi (total Rp%s).",
+		result.Filters.Interpreted, len(result.Items), formatRupiahPlain(total))
+	limit := min(5, len(result.Items))
+	for _, item := range result.Items[:limit] {
+		fmt.Fprintf(&b, "\n- **%s** (%s): Rp%s", item.Description, shortISODate(item.OccurredAt), formatRupiahPlain(item.Amount))
+	}
+	if len(result.Items) > limit {
+		fmt.Fprintf(&b, "\n\nMenampilkan %d dari %d hasil di halaman Riwayat.", limit, len(result.Items))
+	}
+	return b.String()
+}
+
+func formatDeleteCandidatesReply(candidates []TransactionDTO) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Ada %d transaksi yang cocok. Sebutkan yang paling tepat berdasarkan deskripsi, nominal, atau tanggalnya:", len(candidates))
+	limit := min(5, len(candidates))
+	for _, item := range candidates[:limit] {
+		fmt.Fprintf(&b, "\n- **%s** (%s): Rp%s", item.Description, shortISODate(item.OccurredAt), formatRupiahPlain(item.Amount))
+	}
+	return b.String()
+}
+
+// cardStatsDigest extracts compact statistical facts from persisted card JSONB
+// so AI follow-up answers use saved figures without rendering visual cards.
+func cardStatsDigest(raw []byte) string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var card Card
+	if err := json.Unmarshal(raw, &card); err != nil {
+		return ""
+	}
+	var parts []string
+	switch card.Type {
+	case "financial_summary":
+		if card.Period != nil && card.Summary != nil {
+			parts = append(parts, fmt.Sprintf("%s masuk Rp%s keluar Rp%s net Rp%s",
+				card.Period.Label, formatRupiahPlain(card.Summary.Income), formatRupiahPlain(card.Summary.Expense), formatRupiahPlain(card.Summary.Net)))
+		}
+		if len(card.Categories) > 0 {
+			cats := make([]string, 0, min(3, len(card.Categories)))
+			for _, c := range card.Categories[:min(3, len(card.Categories))] {
+				cats = append(cats, fmt.Sprintf("%s Rp%s (%.0f%%)", c.Name, formatRupiahPlain(c.Total), c.Percent*100))
+			}
+			parts = append(parts, "kategori: "+strings.Join(cats, ", "))
+		}
+		if len(card.Trend) > 0 {
+			start := max(0, len(card.Trend)-3)
+			pts := make([]string, 0, len(card.Trend)-start)
+			for _, p := range card.Trend[start:] {
+				pts = append(pts, fmt.Sprintf("%s:+%s/-%s", p.Month, formatRupiahPlain(p.Income), formatRupiahPlain(p.Expense)))
+			}
+			parts = append(parts, "tren: "+strings.Join(pts, "; "))
+		}
+	case "spending_comparison":
+		if card.Comparison != nil {
+			c := card.Comparison
+			parts = append(parts, fmt.Sprintf("%s Rp%s vs %s Rp%s (selisih %s)",
+				c.Period.Label, formatRupiahPlain(c.Current.Expense), c.Previous.Label, formatRupiahPlain(c.Prior.Expense), formatSignedRupiahPlain(c.Delta.Expense)))
+			deltas := make([]string, 0, min(4, len(c.Categories)))
+			for _, cat := range c.Categories[:min(4, len(c.Categories))] {
+				deltas = append(deltas, fmt.Sprintf("%s %s", cat.Name, formatSignedRupiahPlain(cat.Delta)))
+			}
+			if len(deltas) > 0 {
+				parts = append(parts, "delta kategori: "+strings.Join(deltas, ", "))
+			}
+		}
+	case "invoice_list":
+		if len(card.Invoices) > 0 {
+			invs := make([]string, 0, min(5, len(card.Invoices)))
+			for _, inv := range card.Invoices[:min(5, len(card.Invoices))] {
+				invs = append(invs, fmt.Sprintf("%s(%s) Rp%s jatuh tempo %s", inv.Counterparty, inv.Direction, formatRupiahPlain(inv.Amount), inv.DueDate))
+			}
+			parts = append(parts, fmt.Sprintf("%d invoice total Rp%s: %s", len(card.Invoices), formatRupiahPlain(card.Amount), strings.Join(invs, "; ")))
+		}
+	case "cash_flow_forecast":
+		if card.Forecast != nil {
+			fc := card.Forecast
+			parts = append(parts, fmt.Sprintf("%s est masuk Rp%s keluar Rp%s net %s (basis %d bln: rata-rata +Rp%s/-Rp%s, tagihan Rp%s, piutang Rp%s)",
+				fc.Period.Label, formatRupiahPlain(fc.EstimatedIncome), formatRupiahPlain(fc.EstimatedExpense), formatSignedRupiahPlain(fc.EstimatedNet),
+				fc.MonthsAnalyzed, formatRupiahPlain(fc.BaselineIncome), formatRupiahPlain(fc.BaselineExpense), formatRupiahPlain(fc.ScheduledPayables), formatRupiahPlain(fc.ScheduledReceivables)))
+		}
+	case "budget_status":
+		if card.Budget != nil {
+			parts = append(parts, fmt.Sprintf("terpakai Rp%s/Rp%s sisa %s",
+				formatRupiahPlain(card.Budget.Spent), formatRupiahPlain(card.Budget.OverallLimit), formatSignedRupiahPlain(card.Budget.Remaining)))
+			var over []string
+			for _, cat := range card.Budget.Categories {
+				if cat.Status == "exceeded" || cat.Status == "warning" {
+					over = append(over, fmt.Sprintf("%s Rp%s/Rp%s (%s)", cat.Name, formatRupiahPlain(cat.Spent), formatRupiahPlain(cat.Limit), cat.Status))
+				}
+			}
+			if len(over) > 0 {
+				parts = append(parts, "kategori anggaran: "+strings.Join(over, ", "))
+			}
+		}
+		if len(card.Categories) > 0 {
+			unb := make([]string, 0, min(4, len(card.Categories)))
+			for _, c := range card.Categories[:min(4, len(card.Categories))] {
+				unb = append(unb, fmt.Sprintf("%s Rp%s", c.Name, formatRupiahPlain(c.Total)))
+			}
+			parts = append(parts, "di luar alokasi: "+strings.Join(unb, ", "))
+		}
+	case "largest_transaction", "historical_search":
+		if len(card.Items) > 0 {
+			items := make([]string, 0, min(4, len(card.Items)))
+			for _, it := range card.Items[:min(4, len(card.Items))] {
+				items = append(items, fmt.Sprintf("%s Rp%s (%s)", it.Description, formatRupiahPlain(it.Amount), shortISODate(it.OccurredAt)))
+			}
+			parts = append(parts, "transaksi: "+strings.Join(items, "; "))
+		}
+	case "unusual_spending":
+		if card.Unusual != nil && len(card.Unusual.Findings) > 0 {
+			fs := make([]string, 0, min(4, len(card.Unusual.Findings)))
+			for _, f := range card.Unusual.Findings[:min(4, len(card.Unusual.Findings))] {
+				fs = append(fs, fmt.Sprintf("%s Rp%s vs median Rp%s", f.CategoryName, formatRupiahPlain(f.CurrentAmount), formatRupiahPlain(f.BaselineMedian)))
+			}
+			parts = append(parts, "anomali: "+strings.Join(fs, "; "))
+		}
+	case "account_balance":
+		if len(card.Accounts) > 0 {
+			accs := make([]string, 0, min(5, len(card.Accounts)))
+			for _, a := range card.Accounts[:min(5, len(card.Accounts))] {
+				accs = append(accs, fmt.Sprintf("%s Rp%s", a.Name, formatRupiahPlain(a.Balance)))
+			}
+			parts = append(parts, "saldo: "+strings.Join(accs, ", "))
+		}
+	}
+	return capRunes(strings.Join(parts, " | "), 480)
+}
+
+func formatSignedRupiahPlain(v int64) string {
+	if v < 0 {
+		return "-Rp" + formatRupiahPlain(-v)
+	}
+	if v > 0 {
+		return "+Rp" + formatRupiahPlain(v)
+	}
+	return "Rp0"
+}
+
+func shortISODate(raw string) string {
+	if len(raw) >= 10 {
+		return raw[:10]
+	}
+	return raw
+}
+
+func capRunes(s string, max int) string {
+	runes := []rune(strings.TrimSpace(s))
+	if len(runes) <= max {
+		return string(runes)
+	}
+	return string(runes[:max]) + " ..."
+}

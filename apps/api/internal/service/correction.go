@@ -14,19 +14,23 @@ import (
 // correction is a parsed instruction to change an existing transaction, for
 // example "ubah kopi jadi 15rb" or "salah, seharusnya 15rb" (PRD §22.3).
 type correction struct {
-	match       bool
-	target      string // description fragment to find; "" means newest
-	amount      *int64
-	description string // replacement description, "" keeps the current one
+	match        bool
+	target       string // description fragment to find; "" means newest
+	targetAmount *int64 // optional original amount mentioned on the target side
+	amount       *int64
+	description  string // replacement description, "" keeps the current one
 }
 
 var (
-	// "ubah|ganti|rubah|koreksi|edit <sesuatu> jadi|ke <nilai>"
+	// Matches direct edits ("ubah X jadi/menjadi/ke Y") and compound
+	// replace requests ("hapus X dan rubah/ganti (nominalnya)? menjadi Y").
 	correctionChangeRe = regexp.MustCompile(
-		`(?i)^(?:tolong\s+|coba\s+|mohon\s+)?(?:ubah|ganti|rubah|koreksi|edit)\s+(.+?)\s+(?:jadi|ke)\s+(.+)$`)
+		`(?i)^(?:tolong\s+|coba\s+|mohon\s+)?(?:(?:hapus|buang|hilangkan|batalkan)\s+(.+?)\s+(?:dan\s+|lalu\s+|,\s*)?(?:ubah|ganti|rubah|koreksi|edit)\s+(?:(?:nominal(?:nya)?|deskripsi(?:nya)?|harganya)\s+)?(?:jadi|menjadi|ke)|(?:ubah|ganti|rubah|koreksi|edit)\s+(.+?)\s+(?:jadi|menjadi|ke))\s+(.+)$`)
 	// "salah, seharusnya <nilai>"
 	correctionFixRe = regexp.MustCompile(
 		`(?i)^(?:salah|maaf|koreksi)\s*,?\s*(?:seharusnya|harusnya|harus)\s+(.+)$`)
+	correctionFillerRe = regexp.MustCompile(
+		`\b(?:tadi|tersebut|sebelumnya|yang|terakhir|ini|transaksi|pembelian|pengeluaran|pemasukan|seharga|nominal|sebesar|senilai)\b`)
 )
 
 // correctionStopwords keep account, budget and navigation sentences out of the
@@ -50,19 +54,36 @@ func detectCorrection(text string) correction {
 	switch {
 	case correctionChangeRe.MatchString(lower):
 		match := correctionChangeRe.FindStringSubmatch(lower)
-		lhs, rhs = match[1], match[2]
+		if match[1] != "" {
+			lhs = match[1]
+		} else {
+			lhs = match[2]
+		}
+		rhs = match[3]
 	case correctionFixRe.MatchString(lower):
 		rhs = correctionFixRe.FindStringSubmatch(lower)[1]
 	default:
 		return correction{}
 	}
 
+	var targetAmount *int64
+	if lhs != "" {
+		if parsed, ok := parseAmountFromText(lhs); ok {
+			targetAmount = &parsed
+		}
+	}
 	amount, description := parseCorrectionValue(rhs)
 	target := stripFiller(lhs)
 	if amount == nil && description == "" {
 		return correction{}
 	}
-	return correction{match: true, target: target, amount: amount, description: description}
+	return correction{
+		match:        true,
+		target:       target,
+		targetAmount: targetAmount,
+		amount:       amount,
+		description:  description,
+	}
 }
 
 // parseCorrectionValue reads the right-hand side of a correction: a nominal
@@ -78,32 +99,75 @@ func parseCorrectionValue(raw string) (*int64, string) {
 }
 
 // stripFiller reduces the left-hand side to the words that identify the row:
-// "kopi tadi" and "beli makan kemarin" both become a description fragment.
+// "kopi tadi" and "pembelian jam tangan fossil 8 jt" become clean fragments.
 func stripFiller(raw string) string {
 	out := strings.ToLower(strings.TrimSpace(raw))
 	out = anyAmountRe.ReplaceAllString(out, " ")
 	out = stripDateWords(out)
-	for _, filler := range []string{"tadi", "tersebut", "sebelumnya", "yang", "terakhir", "ini"} {
-		out = strings.ReplaceAll(out, filler, " ")
-	}
+	out = correctionFillerRe.ReplaceAllString(out, " ")
 	return strings.Join(strings.Fields(out), " ")
 }
 
 // findCorrectionTarget picks the newest active transaction matching the
 // fragment, or the newest transaction when no fragment was given.
 func findCorrectionTarget(items []TransactionDTO, target string) *TransactionDTO {
+	return findCorrectionTargetMatching(items, target, nil)
+}
+
+func findCorrectionTargetMatching(items []TransactionDTO, target string, targetAmount *int64) *TransactionDTO {
 	if len(items) == 0 {
 		return nil
 	}
-	if target == "" {
+	if target == "" && targetAmount == nil {
 		return &items[0]
 	}
+
+	tokens := meaningfulTokens(target)
+	var best *TransactionDTO
+	bestScore := 0
+
 	for i := range items {
-		if strings.Contains(strings.ToLower(items[i].Description), target) {
-			return &items[i]
+		desc := strings.ToLower(items[i].Description)
+		score := 0
+		if target != "" {
+			if strings.Contains(desc, target) {
+				score += 10
+			} else {
+				matched := 0
+				for _, tok := range tokens {
+					if strings.Contains(desc, tok) {
+						matched++
+					}
+				}
+				if matched == 0 {
+					continue
+				}
+				score += matched * 3
+			}
+		}
+		if targetAmount != nil {
+			if items[i].Amount == *targetAmount {
+				score += 5
+			} else if target == "" {
+				continue
+			}
+		}
+		if score > bestScore {
+			bestScore = score
+			best = &items[i]
 		}
 	}
-	return nil
+	return best
+}
+
+func meaningfulTokens(raw string) []string {
+	var out []string
+	for _, tok := range strings.Fields(strings.ToLower(raw)) {
+		if len([]rune(tok)) >= 3 {
+			out = append(out, tok)
+		}
+	}
+	return out
 }
 
 // applyCorrection edits an existing transaction through the versioned update
@@ -116,12 +180,12 @@ func (s *Service) applyCorrection(
 	corr correction,
 	wc WriteContext,
 ) (string, Card, error) {
-	page, err := s.ListTransactions(ctx, q, userID, ListTransactionsInput{Limit: 25})
+	page, err := s.ListTransactions(ctx, q, userID, ListTransactionsInput{Limit: 50})
 	if err != nil {
 		return "", Card{}, err
 	}
 
-	target := findCorrectionTarget(page.Items, corr.target)
+	target := findCorrectionTargetMatching(page.Items, corr.target, corr.targetAmount)
 	if target == nil {
 		body := "Transaksi yang cocok tidak ditemukan."
 		if corr.target != "" {

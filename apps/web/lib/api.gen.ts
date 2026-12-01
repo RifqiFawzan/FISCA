@@ -479,7 +479,7 @@ export interface paths {
                     categoryId?: components["parameters"]["CategoryId"];
                     accountId?: string;
                     q?: string;
-                    /** @description `this_month`, `last_month`, `7d`, `30d`, `90d`, `1y`, `Nm`, `YYYY-MM`, `YYYY-MM-DD` */
+                    /** @description `this_month`, `last_month`, `next_month`, `7d`, `30d`, `90d`, `1y`, `Nm`, `YYYY-MM`, `YYYY-MM-DD` */
                     period?: components["parameters"]["Period"];
                     from?: string;
                     to?: string;
@@ -740,7 +740,7 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
-                    /** @description `this_month`, `last_month`, `7d`, `30d`, `90d`, `1y`, `Nm`, `YYYY-MM`, `YYYY-MM-DD` */
+                    /** @description `this_month`, `last_month`, `next_month`, `7d`, `30d`, `90d`, `1y`, `Nm`, `YYYY-MM`, `YYYY-MM-DD` */
                     period?: components["parameters"]["Period"];
                 };
                 header?: never;
@@ -783,7 +783,7 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
-                    /** @description `this_month`, `last_month`, `7d`, `30d`, `90d`, `1y`, `Nm`, `YYYY-MM`, `YYYY-MM-DD` */
+                    /** @description `this_month`, `last_month`, `next_month`, `7d`, `30d`, `90d`, `1y`, `Nm`, `YYYY-MM`, `YYYY-MM-DD` */
                     period?: components["parameters"]["Period"];
                 };
                 header?: never;
@@ -826,7 +826,7 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
-                    /** @description `this_month`, `last_month`, `7d`, `30d`, `90d`, `1y`, `Nm`, `YYYY-MM`, `YYYY-MM-DD` */
+                    /** @description `this_month`, `last_month`, `next_month`, `7d`, `30d`, `90d`, `1y`, `Nm`, `YYYY-MM`, `YYYY-MM-DD` */
                     period?: components["parameters"]["Period"];
                     type?: components["parameters"]["TypeFilter"];
                     categoryId?: components["parameters"]["CategoryId"];
@@ -872,7 +872,7 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
-                    /** @description `this_month`, `last_month`, `7d`, `30d`, `90d`, `1y`, `Nm`, `YYYY-MM`, `YYYY-MM-DD` */
+                    /** @description `this_month`, `last_month`, `next_month`, `7d`, `30d`, `90d`, `1y`, `Nm`, `YYYY-MM`, `YYYY-MM-DD` */
                     period?: components["parameters"]["Period"];
                     categoryId?: components["parameters"]["CategoryId"];
                 };
@@ -916,7 +916,7 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
-                    /** @description `this_month`, `last_month`, `7d`, `30d`, `90d`, `1y`, `Nm`, `YYYY-MM`, `YYYY-MM-DD` */
+                    /** @description `this_month`, `last_month`, `next_month`, `7d`, `30d`, `90d`, `1y`, `Nm`, `YYYY-MM`, `YYYY-MM-DD` */
                     period?: components["parameters"]["Period"];
                 };
                 header?: never;
@@ -959,7 +959,7 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
-                    /** @description `this_month`, `last_month`, `7d`, `30d`, `90d`, `1y`, `Nm`, `YYYY-MM`, `YYYY-MM-DD` */
+                    /** @description `this_month`, `last_month`, `next_month`, `7d`, `30d`, `90d`, `1y`, `Nm`, `YYYY-MM`, `YYYY-MM-DD` */
                     period?: components["parameters"]["Period"];
                     bucket?: "day" | "week" | "month";
                 };
@@ -977,6 +977,46 @@ export interface paths {
                     content: {
                         "application/json": {
                             data: components["schemas"]["CashFlow"];
+                            meta: components["schemas"]["Meta"];
+                        };
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/analytics/cash-flow-forecast": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Estimasi arus kas bulan depan dari rata-rata historis dan invoice jatuh tempo */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Estimasi arus kas beserta asumsi dan keterbatasan */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            data: components["schemas"]["CashFlowForecast"];
                             meta: components["schemas"]["Meta"];
                         };
                     };
@@ -1436,6 +1476,239 @@ export interface paths {
                 401: components["responses"]["Unauthorized"];
                 404: components["responses"]["NotFound"];
                 409: components["responses"]["Conflict"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/invoices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Daftar tagihan (payable) dan invoice klien (receivable) */
+        get: {
+            parameters: {
+                query?: {
+                    direction?: components["schemas"]["InvoiceDirection"];
+                    status?: "unpaid" | "paid" | "cancelled" | "overdue";
+                    q?: string;
+                    limit?: components["parameters"]["Limit"];
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Daftar invoice */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            data: components["schemas"]["Invoice"][];
+                            meta: components["schemas"]["Meta"];
+                        };
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                422: components["responses"]["ValidationError"];
+            };
+        };
+        put?: never;
+        /** Buat invoice baru */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["CreateInvoiceInput"];
+                };
+            };
+            responses: {
+                /** @description Invoice dibuat */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            data: components["schemas"]["Invoice"];
+                            meta: components["schemas"]["Meta"];
+                        };
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                422: components["responses"]["ValidationError"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/invoices/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PathId"];
+            };
+            cookie?: never;
+        };
+        /** Detail invoice */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: components["parameters"]["PathId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Invoice */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            data: components["schemas"]["Invoice"];
+                            meta: components["schemas"]["Meta"];
+                        };
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                404: components["responses"]["NotFound"];
+            };
+        };
+        put?: never;
+        post?: never;
+        /** Arsipkan invoice */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: components["parameters"]["PathId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Invoice diarsipkan */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            data: components["schemas"]["ArchivedFlag"];
+                            meta: components["schemas"]["Meta"];
+                        };
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                404: components["responses"]["NotFound"];
+            };
+        };
+        options?: never;
+        head?: never;
+        /** Ubah invoice yang belum lunas (butuh version) */
+        patch: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: components["parameters"]["PathId"];
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["UpdateInvoiceInput"];
+                };
+            };
+            responses: {
+                /** @description Invoice diperbarui */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            data: components["schemas"]["Invoice"];
+                            meta: components["schemas"]["Meta"];
+                        };
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                404: components["responses"]["NotFound"];
+                409: components["responses"]["Conflict"];
+                422: components["responses"]["ValidationError"];
+            };
+        };
+        trace?: never;
+    };
+    "/api/v1/invoices/{id}/pay": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["PathId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Tandai invoice lunas dan catat transaksi ledger terkait (wajib Idempotency-Key) */
+        post: {
+            parameters: {
+                query?: never;
+                header: {
+                    "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                };
+                path: {
+                    id: components["parameters"]["PathId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["PayInvoiceInput"];
+                };
+            };
+            responses: {
+                /** @description Invoice lunas beserta transaksi ledger dan peringatan budget */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            data: components["schemas"]["PayInvoiceResult"];
+                            meta: components["schemas"]["Meta"];
+                        };
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                404: components["responses"]["NotFound"];
+                409: components["responses"]["Conflict"];
+                422: components["responses"]["ValidationError"];
             };
         };
         delete?: never;
@@ -2122,7 +2395,7 @@ export interface components {
             /** @enum {string} */
             actor: "user" | "ai" | "system";
             /** @enum {string} */
-            action: "create" | "update" | "void" | "archive" | "approve_proposal" | "reject";
+            action: "create" | "update" | "void" | "archive" | "approve_proposal" | "reject" | "pay";
             before: Record<string, never> | null;
             after: Record<string, never> | null;
             /** Format: date-time */
@@ -2265,6 +2538,118 @@ export interface components {
             /** @enum {string} */
             bucket: "day" | "week" | "month";
             points: components["schemas"]["CashFlowPoint"][];
+        };
+        CashFlowForecast: {
+            period: components["schemas"]["Period"];
+            sufficientData: boolean;
+            monthsAnalyzed: number;
+            /** Format: int64 */
+            baselineIncome: number;
+            /** Format: int64 */
+            baselineExpense: number;
+            /** Format: int64 */
+            baselineNet: number;
+            /** Format: int64 */
+            scheduledReceivables: number;
+            /** Format: int64 */
+            scheduledPayables: number;
+            /** Format: int64 */
+            overdueReceivables: number;
+            /** Format: int64 */
+            overduePayables: number;
+            /** Format: int64 */
+            estimatedIncome: number;
+            /** Format: int64 */
+            estimatedExpense: number;
+            /** Format: int64 */
+            estimatedNet: number;
+            assumptions: string[];
+            limitations: string[];
+        };
+        /** @enum {string} */
+        InvoiceDirection: "payable" | "receivable";
+        /** @enum {string} */
+        InvoiceStatus: "unpaid" | "paid" | "cancelled";
+        Invoice: {
+            /** Format: uuid */
+            id: string;
+            direction: components["schemas"]["InvoiceDirection"];
+            invoiceNumber: string | null;
+            counterparty: string;
+            description: string;
+            /** Format: int64 */
+            amount: number;
+            currency: string;
+            /** Format: date */
+            issueDate: string;
+            /** Format: date */
+            dueDate: string;
+            status: components["schemas"]["InvoiceStatus"];
+            isOverdue: boolean;
+            daysUntilDue: number;
+            /** Format: date-time */
+            paidAt: string | null;
+            /** Format: uuid */
+            paidAccountId: string | null;
+            paidAccountName: string | null;
+            /** Format: uuid */
+            categoryId: string | null;
+            categoryName: string | null;
+            /** Format: uuid */
+            transactionId: string | null;
+            notes: string | null;
+            version: number;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        CreateInvoiceInput: {
+            direction: components["schemas"]["InvoiceDirection"];
+            invoiceNumber?: string;
+            counterparty: string;
+            description: string;
+            /** Format: int64 */
+            amount: number;
+            /** Format: date */
+            issueDate?: string;
+            /** Format: date */
+            dueDate: string;
+            /** Format: uuid */
+            categoryId?: string;
+            notes?: string;
+        };
+        UpdateInvoiceInput: {
+            version: number;
+            direction?: components["schemas"]["InvoiceDirection"];
+            invoiceNumber?: string;
+            counterparty?: string;
+            description?: string;
+            /** Format: int64 */
+            amount?: number;
+            /** Format: date */
+            issueDate?: string;
+            /** Format: date */
+            dueDate?: string;
+            /** Format: uuid */
+            categoryId?: string;
+            notes?: string;
+            /** @enum {string} */
+            status?: "unpaid" | "cancelled";
+        };
+        PayInvoiceInput: {
+            version?: number;
+            /** Format: uuid */
+            accountId?: string;
+            /** Format: uuid */
+            categoryId?: string;
+            /** Format: date-time */
+            paidAt?: string;
+        };
+        PayInvoiceResult: {
+            invoice: components["schemas"]["Invoice"];
+            transaction: components["schemas"]["Transaction"];
+            warnings: components["schemas"]["Warning"][];
         };
         BudgetCategoryStatus: {
             /** Format: uuid */
@@ -2480,7 +2865,7 @@ export interface components {
          * @description Kontrak visual asisten (plan.md §7.3)
          * @enum {string}
          */
-        AssistantCardType: "transaction_result" | "clarification" | "financial_summary" | "historical_search" | "largest_transaction" | "unusual_spending" | "budget_status" | "budget_proposal" | "recommendation" | "account_balance" | "delete_confirmation" | "error";
+        AssistantCardType: "transaction_result" | "clarification" | "financial_summary" | "spending_comparison" | "historical_search" | "largest_transaction" | "unusual_spending" | "budget_status" | "budget_proposal" | "invoice_list" | "cash_flow_forecast" | "recommendation" | "account_balance" | "delete_confirmation" | "error";
         AssistantRequest: {
             /** Format: uuid */
             conversationId?: string;
@@ -2502,11 +2887,14 @@ export interface components {
             budget?: components["schemas"]["Budget"];
             proposal?: components["schemas"]["BudgetProposal"];
             unusual?: components["schemas"]["UnusualSpending"];
+            comparison?: components["schemas"]["SpendingComparison"];
+            forecast?: components["schemas"]["CashFlowForecast"];
             categories?: components["schemas"]["CategorySpend"][];
             /** @description Saldo per akun untuk kartu account_balance */
             accounts?: components["schemas"]["Account"][];
             trend?: components["schemas"]["MonthlyTotal"][];
             items?: components["schemas"]["Transaction"][];
+            invoices?: components["schemas"]["Invoice"][];
             warnings?: components["schemas"]["Warning"][];
             missingFields?: string[];
             /** Format: uuid */
@@ -2587,7 +2975,7 @@ export interface components {
     parameters: {
         PathId: string;
         IdempotencyKey: string;
-        /** @description `this_month`, `last_month`, `7d`, `30d`, `90d`, `1y`, `Nm`, `YYYY-MM`, `YYYY-MM-DD` */
+        /** @description `this_month`, `last_month`, `next_month`, `7d`, `30d`, `90d`, `1y`, `Nm`, `YYYY-MM`, `YYYY-MM-DD` */
         Period: string;
         Limit: number;
         TypeFilter: components["schemas"]["TransactionType"];

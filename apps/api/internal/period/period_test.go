@@ -53,6 +53,22 @@ func TestParseLastMonth(t *testing.T) {
 	}
 }
 
+func TestParseNextMonth(t *testing.T) {
+	loc := jakarta(t)
+	got, err := Parse("next_month", loc, fixedNow(t))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	wantStart := time.Date(2026, time.December, 1, 0, 0, 0, 0, loc)
+	wantEnd := time.Date(2027, time.January, 1, 0, 0, 0, 0, loc)
+	if !got.Start.Equal(wantStart) || !got.End.Equal(wantEnd) {
+		t.Fatalf("range = [%s, %s), want [%s, %s)", got.Start, got.End, wantStart, wantEnd)
+	}
+	if got.Key != "2026-12" || got.Label != "Desember 2026" {
+		t.Errorf("got (%q, %q), want (2026-12, Desember 2026)", got.Key, got.Label)
+	}
+}
+
 func TestParseRollingWindows(t *testing.T) {
 	loc := jakarta(t)
 	now := fixedNow(t)

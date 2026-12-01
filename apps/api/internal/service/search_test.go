@@ -175,3 +175,44 @@ func TestStringMatchesQuery(t *testing.T) {
 		t.Error("unrelated category must not match")
 	}
 }
+
+func TestParseExplicitMoneyAmount(t *testing.T) {
+	cases := []struct {
+		input string
+		want  int64
+		ok    bool
+	}{
+		{input: "Jam tangan fossil (2026-12-01): Rp8.000.000", want: 8_000_000, ok: true},
+		{input: "8 jt", want: 8_000_000, ok: true},
+		{input: "hapus fossil 6 juta", want: 6_000_000, ok: true},
+		{input: "makan nasgor15rb minum6rb", want: 0, ok: false},
+		{input: "makan siang", want: 0, ok: false},
+	}
+
+	for _, tc := range cases {
+		got, ok := parseExplicitMoneyAmount(tc.input)
+		if ok != tc.ok || got != tc.want {
+			t.Errorf("parseExplicitMoneyAmount(%q) = (%d, %v), want (%d, %v)", tc.input, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
+func TestDetectPeriodPhraseISODate(t *testing.T) {
+	key, label := detectPeriodPhrase("Jam tangan fossil (2026-12-01): Rp8.000.000", 2026)
+	if key != "2026-12-01" {
+		t.Errorf("detectPeriodPhrase ISO date key = %q, want %q (label=%q)", key, "2026-12-01", label)
+	}
+}
+
+func TestLeftoverTextStripsMoneyAndISODate(t *testing.T) {
+	got := leftoverText("Jam tangan fossil (2026-12-01): Rp8.000.000", SearchFilters{}, nil)
+	if got != "Jam tangan fossil" {
+		t.Errorf("leftoverText pasted candidate = %q, want %q", got, "Jam tangan fossil")
+	}
+
+	attached := leftoverText("makan nasgor15rb minum6rb", SearchFilters{}, nil)
+	if attached != "makan nasgor15rb minum6rb" {
+		t.Errorf("leftoverText attached tokens = %q, want %q", attached, "makan nasgor15rb minum6rb")
+	}
+}
+

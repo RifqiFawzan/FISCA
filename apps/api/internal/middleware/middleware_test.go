@@ -1,10 +1,14 @@
 package middleware_test
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -105,5 +109,97 @@ func TestAuthAttachesUserIDToContext(t *testing.T) {
 	}
 	if body.Data.UserID != stubUserID {
 		t.Fatalf("userId = %q, want %q", body.Data.UserID, stubUserID)
+	}
+}
+
+// render.Data (gin v1.12) sets Content-Length to the UNCOMPRESSED length right
+// after WriteHeader, which gzip already processed. A stale length makes strict
+// clients (undici/fetch) wait for bytes that never arrive and drop the
+// connection, which broke idempotent replays end-to-end. The middleware must
+// strip that header before the first compressed write.
+func TestGzipDataResponseHasNoStaleContentLength(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(middleware.Gzip())
+	payload := []byte(`{"data":{"message":"` + strings.Repeat("fisca ", 40) + `"}}`)
+	r.GET("/replay", func(c *gin.Context) {
+		c.Data(http.StatusCreated, "application/json; charset=utf-8", payload)
+	})
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/replay", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want 201", w.Code)
+	}
+	if got := w.Header().Get("Content-Encoding"); got != "gzip" {
+		t.Fatalf("Content-Encoding = %q, want gzip", got)
+	}
+	if raw := w.Header().Get("Content-Length"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n != w.Body.Len() {
+			t.Fatalf("Content-Length %q tidak cocok dengan body %d bytes (stale header)", raw, w.Body.Len())
+		}
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(w.Body.Bytes()))
+	if err != nil {
+		t.Fatalf("open gzip body: %v", err)
+	}
+	defer zr.Close()
+	decoded, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatalf("read gzip body: %v", err)
+	}
+	if !bytes.Equal(decoded, payload) {
+		t.Fatalf("decoded body tidak sama dengan payload")
+	}
+}
+
+func TestGzipMiddlewareCompressesJSONAndSkipsNoContent(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(middleware.Gzip())
+	r.GET("/data", func(c *gin.Context) {
+		httpx.OK(c, gin.H{"message": strings.Repeat("fisca ", 20)})
+	})
+	r.OPTIONS("/data", func(c *gin.Context) {
+		c.AbortWithStatus(http.StatusNoContent)
+	})
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/data", nil)
+	req.Header.Set("Accept-Encoding", "gzip, deflate")
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", w.Code)
+	}
+	if got := w.Header().Get("Content-Encoding"); got != "gzip" {
+		t.Fatalf("Content-Encoding = %q, want gzip", got)
+	}
+	zr, err := gzip.NewReader(w.Body)
+	if err != nil {
+		t.Fatalf("open gzip body: %v", err)
+	}
+	defer zr.Close()
+	raw, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatalf("read gzip body: %v", err)
+	}
+	if !strings.Contains(string(raw), "fisca fisca") {
+		t.Fatalf("unexpected decoded payload: %s", string(raw))
+	}
+
+	wOpt := httptest.NewRecorder()
+	reqOpt := httptest.NewRequest(http.MethodOptions, "/data", nil)
+	reqOpt.Header.Set("Accept-Encoding", "gzip")
+	r.ServeHTTP(wOpt, reqOpt)
+	if wOpt.Code != http.StatusNoContent {
+		t.Fatalf("OPTIONS status = %d, want 204", wOpt.Code)
+	}
+	if got := wOpt.Header().Get("Content-Encoding"); got != "" {
+		t.Fatalf("OPTIONS Content-Encoding = %q, want empty", got)
 	}
 }

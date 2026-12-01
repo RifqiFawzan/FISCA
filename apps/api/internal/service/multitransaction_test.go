@@ -11,6 +11,8 @@ func TestSplitTransactionSegments(t *testing.T) {
 		{"beli makan 25rb, kopi 18rb", 2},
 		{"beli makan 25rb; kopi 18rb; teh 5rb", 3},
 		{"beli makan 25rb terus kopi 18rb", 2},
+		{"makan nasgor15rb + minum6rb", 2},
+		{"makan nasgor15rb & minum6rb", 2},
 		{"catat makan siang 25rb", 1},
 		{"  ", 0},
 	}
@@ -81,6 +83,20 @@ func TestParseMultiSegmentsDefaults(t *testing.T) {
 		if segment.input.Type != "expense" || segment.input.Source != "chat" {
 			t.Errorf("defaults not applied: %+v", segment.input)
 		}
+	}
+}
+
+// A sentence with two amounts but no recognized separator must still yield
+// the full total from the raw text: this is the value the single path
+// reconciles against so no item is silently dropped (user report: makan
+// nasgor15rb dan minum6rb recorded only15000 instead of21000).
+func TestParseAmountFromTextSumsLooseItems(t *testing.T) {
+	amount, ok := parseAmountFromText("makan nasgor15rb minum6rb")
+	if !ok {
+		t.Fatal("expected a parseable total")
+	}
+	if amount != 21000 {
+		t.Errorf("total = %d, want 21000", amount)
 	}
 }
 

@@ -871,3 +871,48 @@ npx playwright test clarification   # dua assertion kini menunggu25s
 ```
 
 **Tambahan:** `playwright.config.ts` kini `timeout:90_000` + `expect.timeout:25_000` (menaikkan batas spesifikasi tadi ke konfigurasi global) karena dua spesifikasi berbeda (clarification, budget) terbukti flaky dengan10s sementara kontrak server mengizinkan20s. Setelah perubahan ini e2e **50/50 PASS** (durasi suite2,5 menit).
+
+##34. Kalimat multi-item: total tidak lagi terpotong diam-diam (27 November2026)
+
+**Gejala (contoh user):** mencatat "makan nasgor15rb dan minum6rb" hanya menghasilkan transaksi15000 (bukan total21000) dan pertanyaan "apakah AI memahami perintah dulu baru menulis ke sistem?".
+
+**Alur (dijawab dengan bukti):** pesan -> model mengekstrak intent (server TIDAK mempercayai nominalnya buta) -> `handleCreate` memecah teks ASLI lewat `buildMultiInputs` (pisah "dan/koma/terus/...") -> tiap segmen wajib punya nominal + deskripsi -> `createMultiple` menulis baris terpisah dalam satu transaksi. Varian "dan" terbukti benar sejak awal (2 baris15rb+6rb); kegagalan ada di dua celah berikut.
+
+| Celah | Perbaikan |
+|---|---|
+| Pemisah `+` dan `&` tidak dikenal `segmentSplitRe` -> kalimat jatuh ke jalur tunggal | Ditambahkan (plus `sama dengan`); kasus uji baru `makan nasgor15rb + minum6rb` =2 segmen |
+| Di jalur tunggal nominal diambil dari ekstraksi model (bisa item pertama saja) sehingga sisa kalimat terbuang diam-diam | `handleCreate` kini **mencocokkan dengan teks asli**: bila `parseAmountFromText` menemukan nominal eksplisit yang lebih besar, angka teks yang menang (21000 >15000); model tetap fallback saat teks tak punya nominal. Sejalan dengan perilaku heuristic yang memang selalu menjumlahkan |
+| Prompt tidak mengajarkan kalimat multi-item | Aturan baru di `ai.go` + `Ai_intent.md` A4: amount = TOTAL seluruh item, pemecahan baris oleh aplikasi |
+
+**Verifikasi (27 November2026):**
+- `go build`/`vet`/`go test ./...` **ok** (eval akurasi intent ikut lulus); test baru: split `+`/`&` dan `parseAmountFromText("makan nasgor15rb minum6rb")=21000`
+- Live (akun demo): "dan" -> **2 baris total21000**; "+" -> **2 baris total21000**; tanpa pemisah -> **1 baris Rp21.000** (sebelumnya15000)
+
+**Reproduksi:**
+```bash
+# POST /assistant/messages {"text":"makan nasgor15rb + minum6rb"}
+# -> reply "2 transaksi dicatat: ... Rp15.000 ... Rp6.000"
+```
+
+
+##35. Branding: FISCA tetap, nama DIMAS hanya di navbar dan dashboard (1 Desember2026)
+
+**Permintaan awal:** ganti semua tulisan "FISCA" menjadi "DIMAS". **Revisi user:** kembalikan semuanya ke FISCA, kecuali nama di **navbar** dan **dashboard** tetap DIMAS.
+
+| Lokasi | Brand final |
+|---|---|
+| Navbar/sidebar (`desktop-sidebar.tsx`) | **DIMAS**: badge "D", teks "DIMAS", aria-label "D DIMAS · Beranda" |
+| Dashboard/Beranda (`home-view.tsx`) | **DIMAS** pada 2 kalimat copy: peringatan budget dan ajakan tanya asisten |
+| Login, metadata judul semua halaman, asisten (header + sambutan), profil | FISCA |
+| Balasan server (impor bank, keterbatasan analisis, nama default "Pengguna FISCA", kewajiban/utang) | FISCA |
+| E2E (`clarification.spec`, `voice.spec` 2 titik) | kembali menunggu sambutan "Halo, saya Asisten FISCA" |
+
+**Perbaikan tambahan (dari eksperimen rebranding):** healthcheck container web di `infra/docker-compose.yml` sebelumnya `grep -qi fisca` pada HTML. Grep kata brand membuat container `unhealthy` saat teks berubah; kini murni cek status `wget -q -O /dev/null http://127.0.0.1:3000/home`.
+
+**Tidak disentuh (sengaja):** import/package `fisca-app/fisca`, key localStorage `fisca.token`, env `FISCA_AI_SESSION_ID`, email demo `@fisca.test`, User-Agent, komentar kode.
+
+**Verifikasi:** grep memastikan "DIMAS" hanya muncul di navbar (2 titik) dan dashboard (2 titik); `go build`/`go test` ok; `eslint`0 `tsc`0 `test:types`0; e2e dijalankan ulang setelah rebuild.
+
+**Temuan tambahan (bug nyata yang ditemukan saat rebranding):** dua tes e2e `idempotency` gagal konsisten dengan `TypeError: terminated / other side closed`. Akar masalah: gin v1.12 `render.Data` (dipakai `replayResponse`) menyetel `Content-Length` sebesar panjang **tidak terkompresi** SETELAH middleware gzip menulis header, sehingga respons replay membawa `Content-Encoding: gzip` + `Content-Length` yang salah (contoh: 756 padahal body400 byte). Klien ketat (undici/fetch) menunggu byte yang tak pernah datang lalu memutus koneksi; curl/Node http toleran sehingga lolos. Perbaikan di `gzipResponseWriter.Write`: `Content-Length` dibuang sebelum byte pertama dikompresi (header belum ter-flush). Tes regresi baru `TestGzipDataResponseHasNoStaleContentLength` (gagal tanpa fix). Terverifikasi: repro undici kini membaca body replay penuh dengan id transaksi sama.
+
+**Revisi terakhir (permintaan user):** kata DIMAS dikembalikan seluruhnya ke FISCA. Navbar (badge F + teks "FISCA" + aria-label) dan 2 kalimat dashboard kembali FISCA; grep "DIMAS" di source = 0 (satu-satunya sisa adalah payload tes gzip, ikut diseragamkan). Healthcheck container tetap versi agnostic (status saja), jadi perubahan teks tidak lagi bisa membuat web "unhealthy".

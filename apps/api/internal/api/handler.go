@@ -54,6 +54,7 @@ func (h *Handler) Register(v1 *gin.RouterGroup) {
 	v1.GET("/analytics/unusual-spending", h.unusualSpending)
 	v1.GET("/analytics/spending-comparison", h.spendingComparison)
 	v1.GET("/analytics/cash-flow", h.cashFlow)
+	v1.GET("/analytics/cash-flow-forecast", h.cashFlowForecast)
 
 	v1.GET("/budgets", h.listBudgets)
 	v1.POST("/budgets", h.createBudget)
@@ -67,6 +68,13 @@ func (h *Handler) Register(v1 *gin.RouterGroup) {
 	v1.PATCH("/budget-proposals/:id", h.updateProposal)
 	v1.POST("/budget-proposals/:id/approve", h.approveProposal)
 	v1.POST("/budget-proposals/:id/reject", h.rejectProposal)
+
+	v1.GET("/invoices", h.listInvoices)
+	v1.POST("/invoices", h.createInvoice)
+	v1.GET("/invoices/:id", h.getInvoice)
+	v1.PATCH("/invoices/:id", h.updateInvoice)
+	v1.POST("/invoices/:id/pay", h.payInvoice)
+	v1.DELETE("/invoices/:id", h.archiveInvoice)
 
 	v1.GET("/savings-goals", h.listSavingsGoals)
 	v1.POST("/savings-goals", h.createSavingsGoal)

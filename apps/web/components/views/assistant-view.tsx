@@ -28,11 +28,21 @@ import { RichReply } from "@/components/assistant/rich-reply";
 
 const SUGGESTIONS = [
   "catat makan siang 25rb",
-  "berapa pengeluaran bulan ini",
-  "cari transaksi kopi",
-  "transaksi paling besar bulan ini",
-  "cek budget bulan ini",
+  "mengapa pengeluaran bulan ini meningkat",
+  "invoice mana yang belum dibayar",
+  "estimasi cash flow bulan depan",
+  "pengeluaran mana yang tidak sesuai anggaran",
 ];
+
+// Kartu statistik/informasi tetap disimpan di server untuk grounding AI, namun
+// tidak ditampilkan di gelembung chat agar percakapan tetap ringkas. Hanya
+// kartu yang memerlukan aksi atau konfirmasi langsung yang dirender.
+const INTERACTIVE_CARD_TYPES = new Set([
+  "budget_proposal",
+  "delete_confirmation",
+  "clarification",
+  "error",
+]);
 
 export function AssistantView() {
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -442,7 +452,7 @@ function Welcome({ onPick }: { onPick: (text: string) => void }) {
       </span>
       <h1 className="mt-5 text-xl font-bold">Halo, saya Asisten FISCA</h1>
       <p className="mt-2 max-w-sm text-sm leading-6 text-muted">
-        Catat transaksi lewat chat atau suara, tanya ringkasan keuangan, cari riwayat, dan cek budget.
+        Catat transaksi lewat chat atau suara, analisis kenaikan pengeluaran, cek invoice belum dibayar, cek budget, dan estimasi cash flow bulan depan.
       </p>
       <div className="mt-6 flex w-full max-w-sm flex-wrap justify-center gap-2">
         {SUGGESTIONS.map((suggestion) => (
@@ -508,7 +518,7 @@ function MessageBubble({
                 </BubbleContent>
               </Bubble>
             ) : null}
-            {message.card ? (
+            {message.card && INTERACTIVE_CARD_TYPES.has(message.card.type) ? (
               <AssistantCardView card={message.card} onApproved={onApproved} />
             ) : null}
           </>

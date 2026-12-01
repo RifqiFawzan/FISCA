@@ -111,3 +111,20 @@ func (h *Handler) cashFlow(c *gin.Context) {
 	}
 	httpx.OK(c, data)
 }
+
+func (h *Handler) cashFlowForecast(c *gin.Context) {
+	userID, ok := h.user(c)
+	if !ok {
+		return
+	}
+	q, ok := h.ensureUser(c, userID)
+	if !ok {
+		return
+	}
+	data, err := h.Svc.CashFlowForecast(c.Request.Context(), q, userID)
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+	httpx.OK(c, data)
+}

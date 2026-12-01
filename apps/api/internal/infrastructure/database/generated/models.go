@@ -123,6 +123,29 @@ type IdempotencyKey struct {
 	CreatedAt    pgtype.Timestamptz `json:"created_at"`
 }
 
+type Invoice struct {
+	ID            pgtype.UUID        `json:"id"`
+	UserID        pgtype.UUID        `json:"user_id"`
+	Direction     string             `json:"direction"`
+	InvoiceNumber *string            `json:"invoice_number"`
+	Counterparty  string             `json:"counterparty"`
+	Description   string             `json:"description"`
+	Amount        int64              `json:"amount"`
+	Currency      string             `json:"currency"`
+	IssueDate     pgtype.Date        `json:"issue_date"`
+	DueDate       pgtype.Date        `json:"due_date"`
+	Status        string             `json:"status"`
+	PaidAt        pgtype.Timestamptz `json:"paid_at"`
+	PaidAccountID pgtype.UUID        `json:"paid_account_id"`
+	CategoryID    pgtype.UUID        `json:"category_id"`
+	TransactionID pgtype.UUID        `json:"transaction_id"`
+	Notes         *string            `json:"notes"`
+	Version       int32              `json:"version"`
+	ArchivedAt    pgtype.Timestamptz `json:"archived_at"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+}
+
 type SavingsGoal struct {
 	ID           pgtype.UUID        `json:"id"`
 	UserID       pgtype.UUID        `json:"user_id"`

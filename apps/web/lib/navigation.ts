@@ -1,6 +1,7 @@
 import type { LucideIcon } from "lucide-react";
 import {
   ChartNoAxesColumn,
+  FileText,
   House,
   MessagesSquare,
   PiggyBank,
@@ -50,6 +51,7 @@ export const desktopNavGroups: NavGroup[] = [
     label: "Kelola",
     items: [
       { href: "/budget", label: "Budget", icon: Wallet },
+      { href: "/invoices", label: "Tagihan & Invoice", icon: FileText },
       { href: "/savings", label: "Tabungan", icon: PiggyBank },
     ],
   },

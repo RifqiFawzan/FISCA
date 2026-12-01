@@ -24,23 +24,23 @@ import { TransactionList } from "@/components/finance/transaction-row";
 export function ReportsView() {
   const [period, setPeriod] = useState("this_month");
 
-  const reports = useApi(
-    () =>
-      Promise.all([
-        api.analytics.summary(period),
-        api.analytics.comparison(period),
-        api.analytics.cashFlow({ period, bucket: "day" }),
-        api.analytics.largest({ period, limit: 5 }),
-        api.analytics.unusual({ period }),
-      ]).then(([summary, comparison, cashFlow, largest, unusual]) => ({
-        summary,
-        comparison,
-        cashFlow,
-        largest,
-        unusual,
-      })),
-    `reports:${period}`,
+  const summary = useApi(() => api.analytics.summary(period), `reports:summary:${period}`);
+  const cashFlow = useApi(
+    () => api.analytics.cashFlow({ period, bucket: "day" }),
+    `reports:cashflow:${period}`,
   );
+  const comparison = useApi(
+    () => api.analytics.comparison(period),
+    `reports:comparison:${period}`,
+  );
+  const forecast = useApi(() => api.analytics.cashFlowForecast(), "reports:forecast", {
+    staleTimeMs: 30_000,
+  });
+  const largest = useApi(
+    () => api.analytics.largest({ period, limit: 5 }),
+    `reports:largest:${period}`,
+  );
+  const unusual = useApi(() => api.analytics.unusual({ period }), `reports:unusual:${period}`);
 
   const authed = useHasToken();
 
@@ -58,12 +58,18 @@ export function ReportsView() {
     );
   }
 
-  const data = reports.data;
+  const sumData = summary.data;
+  const cfData = cashFlow.data;
+  const compData = comparison.data;
+  const fcData = forecast.data;
+  const largestData = largest.data;
+  const unusualData = unusual.data;
+
   const savingsRate =
-    data && data.summary.summary.income > 0
-      ? data.summary.summary.net / data.summary.summary.income
+    sumData && sumData.summary.income > 0
+      ? sumData.summary.net / sumData.summary.income
       : null;
-  const previousSummary = data?.summary.previous;
+  const previousSummary = sumData?.previous;
   const previousRate =
     previousSummary && previousSummary.income > 0
       ? previousSummary.net / previousSummary.income
@@ -97,36 +103,40 @@ export function ReportsView() {
         className="w-full sm:w-auto lg:hidden"
       />
 
-      {reports.loading && !data ? (
+      {summary.loading && !sumData ? (
         <div className="space-y-4">
           <Skeleton className="h-32" />
           <Skeleton className="h-64" />
           <Skeleton className="h-56" />
         </div>
-      ) : reports.error && !data ? (
-        <Alert tone="error" title="Laporan gagal dimuat" action={<RetryButton onClick={reports.reload} />}>
-          {reports.error}
+      ) : summary.error && !sumData ? (
+        <Alert
+          tone="error"
+          title="Laporan gagal dimuat"
+          action={<RetryButton onClick={summary.reload} />}
+        >
+          {summary.error}
         </Alert>
-      ) : data ? (
+      ) : sumData ? (
         <>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 xl:grid-cols-4">
             <SummaryCard
               label="Pemasukan"
-              value={data.summary.summary.income}
-              delta={data.summary.delta.income}
+              value={sumData.summary.income}
+              delta={sumData.delta.income}
               tone="income"
             />
             <SummaryCard
               label="Pengeluaran"
-              value={data.summary.summary.expense}
-              delta={data.summary.delta.expense}
+              value={sumData.summary.expense}
+              delta={sumData.delta.expense}
               tone="expense"
             />
             <SummaryCard
               label="Arus kas bersih"
-              value={data.summary.summary.net}
-              delta={data.summary.delta.net}
-              tone={data.summary.summary.net >= 0 ? "income" : "expense"}
+              value={sumData.summary.net}
+              delta={sumData.delta.net}
+              tone={sumData.summary.net >= 0 ? "income" : "expense"}
             />
             <Card className="hidden xl:block">
               <CardBody>
@@ -145,7 +155,7 @@ export function ReportsView() {
                 >
                   {savingsRateDeltaPts !== null
                     ? `${savingsRateDeltaPts >= 0 ? "+" : ""}${savingsRateDeltaPts.toFixed(1)} pt vs periode lalu`
-                    : `Net dibagi pemasukan · ${data.summary.period.label}`}
+                    : `Net dibagi pemasukan · ${sumData.period.label}`}
                 </p>
               </CardBody>
             </Card>
@@ -156,12 +166,22 @@ export function ReportsView() {
               <Card>
                 <CardHeader
                   title="Arus kas"
-                  description={`${data.summary.period.label} · per ${data.cashFlow.bucket === "day" ? "hari" : data.cashFlow.bucket === "week" ? "minggu" : "bulan"}`}
+                  description={
+                    cfData
+                      ? `${sumData.period.label} · per ${cfData.bucket === "day" ? "hari" : cfData.bucket === "week" ? "minggu" : "bulan"}`
+                      : sumData.period.label
+                  }
                 />
                 <CardBody>
-                  {data.cashFlow.points.length > 0 ? (
+                  {cashFlow.loading && !cfData ? (
+                    <Skeleton className="h-44" />
+                  ) : cashFlow.error && !cfData ? (
+                    <Alert tone="error" action={<RetryButton onClick={cashFlow.reload} />}>
+                      {cashFlow.error}
+                    </Alert>
+                  ) : cfData && cfData.points.length > 0 ? (
                     <CashFlowChart
-                      points={data.cashFlow.points.map((point) => ({
+                      points={cfData.points.map((point) => ({
                         label: formatDayMonth(point.bucketStart),
                         income: point.income,
                         expense: point.expense,
@@ -175,11 +195,11 @@ export function ReportsView() {
 
               <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 xl:grid-cols-1">
                 <Card>
-                  <CardHeader title="Pengeluaran per kategori" description={data.summary.period.label} />
+                  <CardHeader title="Pengeluaran per kategori" description={sumData.period.label} />
                   <CardBody>
-                    {data.summary.categories.length > 0 ? (
+                    {sumData.categories.length > 0 ? (
                       <ul className="space-y-3">
-                        {data.summary.categories.map((category) => (
+                        {sumData.categories.map((category) => (
                           <li key={category.categoryId ?? category.name}>
                             <div className="mb-1 flex items-baseline justify-between gap-3 text-sm">
                               <span className="flex min-w-0 items-center gap-2">
@@ -218,12 +238,12 @@ export function ReportsView() {
                 <Card>
                   <CardHeader title="Tren bulanan" description="12 bulan terakhir" />
                   <CardBody>
-                    {data.summary.monthlyTrend.length > 0 ? (
+                    {sumData.monthlyTrend.length > 0 ? (
                       <div className="flex h-40 items-end gap-1.5">
-                        {data.summary.monthlyTrend.slice(-12).map((month) => {
+                        {sumData.monthlyTrend.slice(-12).map((month) => {
                           const max = Math.max(
                             1,
-                            ...data.summary.monthlyTrend.map((m) => Math.max(m.income, m.expense)),
+                            ...sumData.monthlyTrend.map((m) => Math.max(m.income, m.expense)),
                           );
                           return (
                             <div key={month.month} className="flex min-w-0 flex-1 flex-col items-center gap-1">
@@ -264,12 +284,18 @@ export function ReportsView() {
               <Card>
                 <CardHeader
                   title="Perbandingan dengan periode sebelumnya"
-                  description={data.comparison.previousPeriod.label}
+                  description={compData?.previousPeriod.label ?? sumData.period.label}
                 />
                 <CardBody>
-                  {data.comparison.categories.length > 0 ? (
+                  {comparison.loading && !compData ? (
+                    <Skeleton className="h-32" />
+                  ) : comparison.error && !compData ? (
+                    <Alert tone="error" action={<RetryButton onClick={comparison.reload} />}>
+                      {comparison.error}
+                    </Alert>
+                  ) : compData && compData.categories.length > 0 ? (
                     <ul className="divide-y divide-line">
-                      {data.comparison.categories.slice(0, 8).map((row) => (
+                      {compData.categories.slice(0, 8).map((row) => (
                         <li key={row.categoryId ?? row.name} className="flex items-center justify-between gap-3 py-2.5 text-sm">
                           <span className="min-w-0 truncate">{row.name}</span>
                           <span className="financial shrink-0 text-muted">{formatIDR(row.current)}</span>
@@ -298,17 +324,100 @@ export function ReportsView() {
             <div className="flex min-w-0 flex-col gap-5 xl:col-span-4">
 
               <FundFlowCard
-                income={data.summary.summary.income}
-                expense={data.summary.summary.expense}
-                net={data.summary.summary.net}
-                periodLabel={data.summary.period.label}
+                income={sumData.summary.income}
+                expense={sumData.summary.expense}
+                net={sumData.summary.net}
+                periodLabel={sumData.period.label}
               />
+
+              <Card>
+                <CardHeader
+                  title={fcData ? `Estimasi cash flow ${fcData.period.label}` : "Estimasi cash flow"}
+                  description={
+                    fcData
+                      ? `Rata-rata ${fcData.monthsAnalyzed} bulan dan invoice jatuh tempo`
+                      : "Menghitung proyeksi bulan depan"
+                  }
+                  action={
+                    fcData ? (
+                      <Badge tone={fcData.sufficientData ? "primary" : "warning"}>
+                        {fcData.sufficientData ? "Cukup data" : "Data terbatas"}
+                      </Badge>
+                    ) : undefined
+                  }
+                />
+                <CardBody className="space-y-3">
+                  {forecast.loading && !fcData ? (
+                    <Skeleton className="h-28" />
+                  ) : forecast.error && !fcData ? (
+                    <Alert tone="error" action={<RetryButton onClick={forecast.reload} />}>
+                      {forecast.error}
+                    </Alert>
+                  ) : fcData ? (
+                    <>
+                      <div className="grid grid-cols-3 gap-2">
+                        <div className="rounded-lg border border-line bg-surface-low px-2.5 py-2">
+                          <p className="text-[11px] text-muted">Masuk</p>
+                          <p className="financial mt-0.5 truncate text-xs font-semibold text-income sm:text-sm">
+                            {formatIDR(fcData.estimatedIncome)}
+                          </p>
+                        </div>
+                        <div className="rounded-lg border border-line bg-surface-low px-2.5 py-2">
+                          <p className="text-[11px] text-muted">Keluar</p>
+                          <p className="financial mt-0.5 truncate text-xs font-semibold text-expense sm:text-sm">
+                            {formatIDR(fcData.estimatedExpense)}
+                          </p>
+                        </div>
+                        <div className="rounded-lg border border-line bg-surface-low px-2.5 py-2">
+                          <p className="text-[11px] text-muted">Perkiraan bersih</p>
+                          <p
+                            className={`financial mt-0.5 truncate text-xs font-semibold sm:text-sm ${
+                              fcData.estimatedNet >= 0 ? "text-income" : "text-expense"
+                            }`}
+                          >
+                            {formatSignedIDR(fcData.estimatedNet)}
+                          </p>
+                        </div>
+                      </div>
+                      {(fcData.scheduledPayables > 0 || fcData.scheduledReceivables > 0) ? (
+                        <p className="text-xs text-muted">
+                          Termasuk invoice jatuh tempo bulan depan: tagihan{" "}
+                          <span className="financial font-semibold text-foreground">
+                            {formatIDR(fcData.scheduledPayables)}
+                          </span>
+                          , piutang{" "}
+                          <span className="financial font-semibold text-income">
+                            {formatIDR(fcData.scheduledReceivables)}
+                          </span>
+                          .
+                        </p>
+                      ) : null}
+                      {fcData.limitations.length > 0 ? (
+                        <p className="text-xs leading-5 text-muted">
+                          {fcData.limitations[0]}
+                        </p>
+                      ) : null}
+                    </>
+                  ) : null}
+                </CardBody>
+              </Card>
 
               <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 xl:grid-cols-1">
                 <Card>
-                  <CardHeader title="Transaksi terbesar" description={data.largest.period.label} />
-                  {data.largest.items.length > 0 ? (
-                    <TransactionList items={data.largest.items} />
+                  <CardHeader
+                    title="Transaksi terbesar"
+                    description={largestData?.period.label ?? sumData.period.label}
+                  />
+                  {largest.loading && !largestData ? (
+                    <CardBody><Skeleton className="h-32" /></CardBody>
+                  ) : largest.error && !largestData ? (
+                    <CardBody>
+                      <Alert tone="error" action={<RetryButton onClick={largest.reload} />}>
+                        {largest.error}
+                      </Alert>
+                    </CardBody>
+                  ) : largestData && largestData.items.length > 0 ? (
+                    <TransactionList items={largestData.items} />
                   ) : (
                     <CardBody>
                       <p className="py-4 text-sm text-muted">Belum ada transaksi.</p>
@@ -319,22 +428,28 @@ export function ReportsView() {
                 <Card>
                   <CardHeader
                     title="Pengeluaran tidak biasa"
-                    description={data.unusual.method || "Analisis median + MAD"}
+                    description={unusualData?.method || "Analisis median + MAD"}
                   />
                   <CardBody>
-                    {!data.unusual.sufficientData ? (
+                    {unusual.loading && !unusualData ? (
+                      <Skeleton className="h-28" />
+                    ) : unusual.error && !unusualData ? (
+                      <Alert tone="error" action={<RetryButton onClick={unusual.reload} />}>
+                        {unusual.error}
+                      </Alert>
+                    ) : unusualData && !unusualData.sufficientData ? (
                       <Alert tone="info" title="Data belum cukup">
-                        {data.unusual.limitations.join(" ") ||
+                        {unusualData.limitations.join(" ") ||
                           "Butuh lebih banyak riwayat bulanan untuk mendeteksi anomali."}
                       </Alert>
-                    ) : data.unusual.findings.length === 0 ? (
+                    ) : unusualData && unusualData.findings.length === 0 ? (
                       <p className="py-2 text-sm text-muted">
-                        Tidak ada pengeluaran yang menyimpang dari pola {data.unusual.monthsAnalyzed} bulan
+                        Tidak ada pengeluaran yang menyimpang dari pola {unusualData.monthsAnalyzed} bulan
                         terakhir.
                       </p>
-                    ) : (
+                    ) : unusualData ? (
                       <ul className="space-y-2">
-                        {data.unusual.findings.map((finding) => (
+                        {unusualData.findings.map((finding) => (
                           <li key={finding.categoryId ?? finding.categoryName} className="rounded-lg border border-warning/25 bg-warning/5 px-3 py-2.5">
                             <p className="flex items-center gap-2 text-sm font-semibold">
                               <AlertTriangle className="size-4 text-warning" aria-hidden />
@@ -348,7 +463,7 @@ export function ReportsView() {
                           </li>
                         ))}
                       </ul>
-                    )}
+                    ) : null}
                   </CardBody>
                 </Card>
               </div>
@@ -356,7 +471,7 @@ export function ReportsView() {
           </div>
 
           <p className="pb-2 text-center text-xs text-muted-dim">
-            Semua angka dihitung oleh server dari transaksi aktif. Periode: {data.summary.period.label}.
+            Semua angka dihitung oleh server dari transaksi aktif. Periode: {sumData.period.label}.
           </p>
         </>
       ) : (

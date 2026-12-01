@@ -32,7 +32,7 @@ export function DesktopSidebar() {
         <Link
           href="/home"
           aria-label="F FISCA · Beranda"
-          className="flex items-center gap-3 rounded-md"
+          className="flex min-h-11 w-full items-center justify-center gap-3 rounded-md lg:w-auto lg:justify-start"
         >
           <span
             aria-hidden

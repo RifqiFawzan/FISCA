@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/fisca-app/fisca/apps/api/internal/ai"
 	"github.com/fisca-app/fisca/apps/api/internal/config"
@@ -53,6 +54,40 @@ func (s *Service) WithTx(ctx context.Context, fn func(q *generated.Queries) erro
 		return fmt.Errorf("commit tx: %w", err)
 	}
 	return nil
+}
+
+// canRunConcurrentReads reports whether q is the shared pool-backed query
+// handle rather than a single-connection transaction handle.
+func (s *Service) canRunConcurrentReads(q *generated.Queries) bool {
+	return s != nil && s.Pool != nil && s.Q != nil && q == s.Q
+}
+
+// poolOr returns the pool-backed Queries handle for independent read queries
+// when a pool is configured, falling back to q otherwise.
+func (s *Service) poolOr(q *generated.Queries) *generated.Queries {
+	if s != nil && s.Pool != nil && s.Q != nil {
+		return s.Q
+	}
+	return q
+}
+
+// runParallel executes read-only operations concurrently on the connection pool,
+// or sequentially when bound to a transaction handle.
+func (s *Service) runParallel(ctx context.Context, q *generated.Queries, fns ...func(context.Context) error) error {
+	if !s.canRunConcurrentReads(q) {
+		for _, fn := range fns {
+			if err := fn(ctx); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	g, gctx := errgroup.WithContext(ctx)
+	for _, fn := range fns {
+		fn := fn
+		g.Go(func() error { return fn(gctx) })
+	}
+	return g.Wait()
 }
 
 // EnsureUser returns the user row, provisioning it on first login.

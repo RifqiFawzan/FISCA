@@ -46,6 +46,9 @@ var (
 	// amountTokenRe matches a single number with an optional unit. Thousands
 	// are dot-separated ("1.200.000"), decimals comma-separated ("1,2").
 	amountTokenRe = regexp.MustCompile(`(\d+(?:\.\d{3})*(?:,\d+)?)\s*(juta|jt|ribu|rb|k)?`)
+	// explicitMoneyRe matches standalone Indonesian monetary expressions (e.g. "8 jt", "Rp8.000.000")
+	// without tearing digits out of embedded descriptions like "nasgor15rb".
+	explicitMoneyRe = regexp.MustCompile(`(?i)(?:^|[\s:(])(?:rp\.?\s*([0-9][0-9.,]*)\s*(juta|jt|ribu|rb|k)?|([0-9][0-9.,]*)\s*(juta|jt|ribu|rb|k)\b|(\d{1,3}(?:\.\d{3})+))`)
 )
 
 var searchStopwords = map[string]struct{}{
@@ -60,7 +63,12 @@ var searchStopwords = map[string]struct{}{
 	// Kata kerja aksi: "hapus transaksi makan siang" harus mencari "makan
 	// siang", bukan kata "hapus" yang tidak ada di deskripsi mana pun.
 	"cek": {}, "hapus": {}, "buang": {}, "hilangkan": {}, "batalkan": {}, "batal": {},
+	"pembelian": {}, "ganti": {}, "ubah": {}, "rubah": {}, "koreksi": {}, "edit": {},
+	"jadi": {}, "menjadi": {}, "sebesar": {}, "senilai": {}, "seharga": {},
+	"kemarin": {}, "tadi": {}, "tersebut": {}, "itu": {},
 }
+
+var isoDateRe = regexp.MustCompile(`\b(\d{4}-\d{2}-\d{2})\b`)
 
 var monthWords = map[string]string{
 	"januari": "01", "februari": "02", "maret": "03", "april": "04",
@@ -95,6 +103,13 @@ func (s *Service) ParseSearch(ctx context.Context, q *generated.Queries, userID 
 		if amount, ok := parseAmountFromText(phrase); ok {
 			filters.MaxAmount = &amount
 			notes = append(notes, "≤ Rp"+formatRupiahPlain(amount))
+		}
+	}
+	if filters.MinAmount == nil && filters.MaxAmount == nil {
+		if amount, ok := parseExplicitMoneyAmount(text); ok {
+			filters.MinAmount = &amount
+			filters.MaxAmount = &amount
+			notes = append(notes, "Rp"+formatRupiahPlain(amount))
 		}
 	}
 	if strings.Contains(text, "termahal") || strings.Contains(text, "terbesar") || strings.Contains(text, "paling besar") {
@@ -258,6 +273,7 @@ func detectPeriodPhrase(text string, year int) (periodKey, label string) {
 		{"hari ini", "today", "hari ini"},
 		{"bulan lalu", "last_month", "bulan lalu"},
 		{"bulan kemarin", "last_month", "bulan lalu"},
+		{"bulan depan", "next_month", "bulan depan"},
 		{"bulan ini", "this_month", "bulan ini"},
 		{"minggu ini", "7d", "7 hari terakhir"},
 		{"minggu lalu", "7d", "7 hari terakhir"},
@@ -288,6 +304,9 @@ func detectPeriodPhrase(text string, year int) (periodKey, label string) {
 		if regexp.MustCompile(`\b` + word + `\b`).MatchString(lower) {
 			return strconv.Itoa(year) + "-" + month, word
 		}
+	}
+	if m := isoDateRe.FindStringSubmatch(lower); m != nil {
+		return m[1], m[1]
 	}
 	return "", ""
 }
@@ -328,10 +347,12 @@ func parseRollingMonths(lower string) (int, string) {
 }
 
 func leftoverText(text string, filters SearchFilters, categories []generated.Category) string {
+	text = isoDateRe.ReplaceAllString(text, " ")
 	text = aboveAmountRe.ReplaceAllString(text, " ")
 	text = belowAmountRe.ReplaceAllString(text, " ")
+	text = explicitMoneyRe.ReplaceAllString(text, " ")
 	for _, phrase := range []string{
-		"bulan lalu", "bulan kemarin", "bulan ini", "minggu ini", "minggu lalu",
+		"bulan lalu", "bulan kemarin", "bulan depan", "bulan ini", "minggu ini", "minggu lalu",
 		"hari ini",
 		"7 hari", "30 hari", "90 hari", "tahun ini", "tahun lalu",
 		"paling besar", "termahal", "terbesar",
@@ -339,11 +360,14 @@ func leftoverText(text string, filters SearchFilters, categories []generated.Cat
 		text = strings.ReplaceAll(text, phrase, " ")
 	}
 	words := strings.FieldsFunc(text, func(r rune) bool {
-		return r == ' ' || r == ',' || r == '.' || r == '?' || r == '!'
+		return strings.ContainsRune(" ,.?!:;()[]\"'/", r)
 	})
 	kept := make([]string, 0, len(words))
 	for _, word := range words {
 		if _, stop := searchStopwords[word]; stop {
+			continue
+		}
+		if _, err := strconv.Atoi(word); err == nil {
 			continue
 		}
 		if len([]rune(word)) < 3 {
@@ -431,4 +455,34 @@ func parseAmountFromText(text string) (int64, bool) {
 		return plain, true
 	}
 	return 0, false
+}
+
+// parseExplicitMoneyAmount sums monetary tokens that carry an explicit Rupiah
+// unit or thousand separators, avoiding bare numbers or product tokens.
+func parseExplicitMoneyAmount(text string) (int64, bool) {
+	cleaned := isoDateRe.ReplaceAllString(strings.ToLower(text), " ")
+	cleaned = aboveAmountRe.ReplaceAllString(cleaned, " ")
+	cleaned = belowAmountRe.ReplaceAllString(cleaned, " ")
+	matches := explicitMoneyRe.FindAllStringSubmatch(cleaned, -1)
+	if len(matches) == 0 {
+		return 0, false
+	}
+	var total int64
+	var found bool
+	for _, m := range matches {
+		var raw, unit string
+		switch {
+		case m[1] != "":
+			raw, unit = m[1], m[2]
+		case m[3] != "":
+			raw, unit = m[3], m[4]
+		case m[5] != "":
+			raw = m[5]
+		}
+		if val, ok := parseRupiahNumber(raw, unit); ok {
+			total += val
+			found = true
+		}
+	}
+	return total, found
 }

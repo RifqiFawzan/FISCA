@@ -1,30 +1,57 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import { errorMessage } from "@/lib/api";
+import {
+  getCachedEntry,
+  loadWithCache,
+  subscribeApiCache,
+} from "@/lib/api-cache";
 
-type Snapshot<T> = {
+const DEFAULT_STALE_TIME_MS = 15_000;
+
+type ReqState = {
   key: string;
-  data: T | null;
   error: string | null;
 };
 
+type UseApiOptions = {
+  staleTimeMs?: number;
+};
+
+function serverNoCache(): undefined {
+  return undefined;
+}
+
 /**
- * Small data hook for browser screens. The `key` string decides when to refetch.
- *
- * Loading is derived from the request key rather than set synchronously inside
- * an effect, which keeps renders predictable and avoids stale responses
- * overwriting newer ones.
+ * Data hook with session-scoped in-memory SWR cache and request deduplication.
+ * Cache is cleared automatically on login/logout and 401 responses, and marked
+ * stale on any mutating request so revisits render immediately without flash.
  */
-export function useApi<T>(loader: () => Promise<T>, key: string) {
+export function useApi<T>(
+  loader: () => Promise<T>,
+  key: string,
+  options: UseApiOptions = {},
+) {
+  const staleTimeMs = options.staleTimeMs ?? DEFAULT_STALE_TIME_MS;
   const loaderRef = useRef(loader);
-  const [snapshot, setSnapshot] = useState<Snapshot<T>>({
-    key: "",
-    data: null,
-    error: null,
-  });
   const [nonce, setNonce] = useState(0);
+  const lastForcedNonceRef = useRef(0);
+  const [reqState, setReqState] = useState<ReqState>({ key: "", error: null });
+
+  const entry = useSyncExternalStore(
+    subscribeApiCache,
+    () => getCachedEntry<T>(key),
+    serverNoCache,
+  );
+
   const requestKey = `${key}:${nonce}`;
 
   // Keep the latest loader without touching refs during render.
@@ -33,28 +60,39 @@ export function useApi<T>(loader: () => Promise<T>, key: string) {
   });
 
   useEffect(() => {
-    let active = true;
+    const forced = nonce !== lastForcedNonceRef.current;
+    lastForcedNonceRef.current = nonce;
 
-    loaderRef
-      .current()
-      .then((data) => {
-        if (active) setSnapshot({ key: requestKey, data, error: null });
+    const latest = getCachedEntry<T>(key);
+    const fresh =
+      latest !== undefined &&
+      !latest.stale &&
+      Date.now() - latest.fetchedAt < staleTimeMs;
+
+    if (!forced && fresh) {
+      return;
+    }
+
+    let active = true;
+    loadWithCache(key, () => loaderRef.current(), forced)
+      .then(() => {
+        if (active) setReqState({ key: requestKey, error: null });
       })
       .catch((error) => {
         if (active) {
-          setSnapshot({ key: requestKey, data: null, error: errorMessage(error) });
+          setReqState({ key: requestKey, error: errorMessage(error) });
         }
       });
 
     return () => {
       active = false;
     };
-  }, [requestKey]);
+  }, [requestKey, key, nonce, staleTimeMs]);
 
-  const current = snapshot.key === requestKey;
-  const loading = !current;
-  const data = snapshot.data;
-  const error = current ? snapshot.error : null;
+  const data = entry !== undefined ? entry.data : null;
+  const currentDone = reqState.key === requestKey;
+  const loading = entry === undefined && !currentDone;
+  const error = currentDone ? reqState.error : null;
 
   const reload = useCallback(() => setNonce((n) => n + 1), []);
 

@@ -1,13 +1,24 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
 import { Check, Trash2 } from "lucide-react";
 
 import { api } from "@/lib/api";
-import type { AssistantCard, Warning } from "@/lib/api";
-import { formatIDR, formatMonthLabel } from "@/lib/format";
+import type { AssistantCard, Invoice, Warning } from "@/lib/api";
+import {
+  formatDayMonthYear,
+  formatIDR,
+  formatMonthLabel,
+  formatSignedIDR,
+} from "@/lib/format";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
-import { Badge, Progress, toneForPercent } from "@/components/ui/progress";
+import {
+  Badge,
+  Progress,
+  statusForPercent,
+  toneForPercent,
+} from "@/components/ui/progress";
 import { Alert } from "@/components/ui/feedback";
 import { Button } from "@/components/ui/button";
 import { useAction } from "@/lib/use-api";
@@ -23,7 +34,31 @@ export function AssistantCardView({
 }) {
   const approve = useAction();
   const remove = useAction();
+  const [payingId, setPayingId] = useState<string | null>(null);
+  const [paidIds, setPaidIds] = useState<Record<string, string>>({});
+  const [payError, setPayError] = useState<string | null>(null);
   const trend = card.trend ?? [];
+
+  async function settleInvoice(inv: Invoice) {
+    setPayingId(inv.id);
+    setPayError(null);
+    try {
+      const res = await api.invoices.pay(inv.id, { version: inv.version });
+      const warn =
+        res.warnings.length > 0
+          ? " " + res.warnings.map((w) => w.message).join(" ")
+          : "";
+      setPaidIds((prev) => ({
+        ...prev,
+        [inv.id]: `Lunas dicatat.${warn}`,
+      }));
+      onApproved?.();
+    } catch (err) {
+      setPayError(err instanceof Error ? err.message : "Gagal melunasi invoice.");
+    } finally {
+      setPayingId(null);
+    }
+  }
 
   async function approveProposal() {
     if (!card.proposal) return;
@@ -175,7 +210,7 @@ export function AssistantCardView({
           <p className="text-xs text-muted">Periode: {card.period.label}</p>
         ) : null}
 
-        {card.categories && card.categories.length > 0 ? (
+        {card.categories && card.categories.length > 0 && card.type !== "budget_status" ? (
           <>
             {/* Bar bertumpuk dekoratif; setiap nilai diulang di daftar di
                 bawahnya supaya pembaca layar tetap mendapat angkanya. */}
@@ -208,20 +243,235 @@ export function AssistantCardView({
           </>
         ) : null}
 
-        {card.items && card.items.length > 0 ? (
-          <div className="-mx-4 border-t border-line sm:-mx-5">
-            <TransactionList items={card.items.slice(0, 8)} />
+        {card.comparison ? (
+          <div className="space-y-2.5">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              <SummaryTile
+                label={card.comparison.previousPeriod.label}
+                value={card.comparison.previous.expense}
+                tone="text-muted"
+              />
+              <SummaryTile
+                label={card.comparison.period.label}
+                value={card.comparison.current.expense}
+                tone="text-foreground"
+              />
+              <div className="rounded-lg border border-line bg-surface-low px-2.5 py-2">
+                <p className="text-[11px] text-muted">Selisih</p>
+                <p
+                  className={`financial mt-0.5 truncate text-xs font-semibold sm:text-sm ${
+                    card.comparison.delta.expense > 0
+                      ? "text-expense"
+                      : card.comparison.delta.expense < 0
+                        ? "text-income"
+                        : "text-muted"
+                  }`}
+                >
+                  {formatSignedIDR(card.comparison.delta.expense)}
+                </p>
+              </div>
+            </div>
+            {card.comparison.categories.length > 0 ? (
+              <ul className="space-y-1.5">
+                {[...card.comparison.categories]
+                  .sort((a, b) => b.delta - a.delta)
+                  .slice(0, 5)
+                  .map((cat) => (
+                    <li
+                      key={cat.categoryId ?? cat.name}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-line bg-surface-low px-3 py-2 text-xs"
+                    >
+                      <span className="min-w-0 truncate">{cat.name}</span>
+                      <span
+                        className={`financial shrink-0 font-semibold ${
+                          cat.delta > 0
+                            ? "text-expense"
+                            : cat.delta < 0
+                              ? "text-income"
+                              : "text-muted"
+                        }`}
+                      >
+                        {formatSignedIDR(cat.delta)}
+                      </span>
+                    </li>
+                  ))}
+              </ul>
+            ) : null}
+          </div>
+        ) : null}
+
+        {card.invoices ? (
+          <div className="space-y-2">
+            {payError ? <Alert tone="error">{payError}</Alert> : null}
+            {card.invoices.length === 0 ? (
+              <p className="text-sm text-muted">Tidak ada invoice yang belum dibayar.</p>
+            ) : (
+              <ul className="space-y-2">
+                {card.invoices.slice(0, 6).map((inv) => {
+                  const settledNote = paidIds[inv.id];
+                  const isPayable = inv.direction === "payable";
+                  const dueTone = inv.isOverdue
+                    ? "danger"
+                    : inv.daysUntilDue <= 3
+                      ? "warning"
+                      : "primary";
+                  const dueLabel = inv.isOverdue
+                    ? `Lewat ${Math.abs(inv.daysUntilDue)} hari`
+                    : inv.daysUntilDue === 0
+                      ? "Hari ini"
+                      : formatDayMonthYear(`${inv.dueDate}T00:00:00`);
+                  return (
+                    <li
+                      key={inv.id}
+                      className="rounded-lg border border-line bg-surface-low px-3 py-2.5"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-semibold">
+                            {inv.counterparty}
+                          </p>
+                          <p className="truncate text-xs text-muted">
+                            {inv.description} · {isPayable ? "Tagihan" : "Piutang"}
+                          </p>
+                        </div>
+                        <div className="text-right">
+                          <p className="financial text-sm font-bold">
+                            {formatIDR(inv.amount)}
+                          </p>
+                          <Badge tone={settledNote ? "income" : dueTone}>
+                            {settledNote ? "Lunas" : dueLabel}
+                          </Badge>
+                        </div>
+                      </div>
+                      {settledNote ? (
+                        <p className="mt-2 text-xs text-income">{settledNote}</p>
+                      ) : (
+                        <div className="mt-2">
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            icon={<Check className="size-3.5" aria-hidden />}
+                            loading={payingId === inv.id}
+                            onClick={() => settleInvoice(inv)}
+                          >
+                            Tandai lunas
+                          </Button>
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        ) : null}
+
+        {card.forecast ? (
+          <div className="space-y-2 text-xs text-muted">
+            <div className="rounded-lg border border-line bg-surface-low px-3 py-2.5 space-y-1">
+              <p>
+                Rata-rata historis ({card.forecast.monthsAnalyzed} bulan): masuk{" "}
+                <span className="financial font-semibold text-income">
+                  {formatIDR(card.forecast.baselineIncome)}
+                </span>
+                , keluar{" "}
+                <span className="financial font-semibold text-expense">
+                  {formatIDR(card.forecast.baselineExpense)}
+                </span>
+                .
+              </p>
+              {(card.forecast.scheduledPayables > 0 || card.forecast.scheduledReceivables > 0) ? (
+                <p>
+                  Invoice jatuh tempo: tagihan{" "}
+                  <span className="financial font-semibold text-foreground">
+                    {formatIDR(card.forecast.scheduledPayables)}
+                  </span>
+                  , piutang{" "}
+                  <span className="financial font-semibold text-income">
+                    {formatIDR(card.forecast.scheduledReceivables)}
+                  </span>
+                  .
+                </p>
+              ) : null}
+            </div>
+            {card.forecast.limitations.length > 0 ? (
+              <Alert tone={card.forecast.sufficientData ? "info" : "warning"}>
+                {card.forecast.limitations[0]}
+              </Alert>
+            ) : null}
           </div>
         ) : null}
 
         {card.budget ? (
-          <div className="space-y-2">
-            <div className="flex justify-between gap-2 text-sm">
-              <span className="font-semibold">{formatIDR(card.budget.spent)} terpakai</span>
-              <span className="text-muted">dari {formatIDR(card.budget.overallLimit)}</span>
+          <div className="space-y-3">
+            <div className="space-y-2">
+              <div className="flex justify-between gap-2 text-sm">
+                <span className="font-semibold">{formatIDR(card.budget.spent)} terpakai</span>
+                <span className="text-muted">dari {formatIDR(card.budget.overallLimit)}</span>
+              </div>
+              <Progress value={card.budget.percent} tone={toneForPercent(card.budget.percent)} />
+              <p className="text-xs text-muted">
+                {card.budget.remaining < 0
+                  ? `Melebihi batas ${formatIDR(-card.budget.remaining)}`
+                  : `Sisa ${formatIDR(card.budget.remaining)}`}
+              </p>
             </div>
-            <Progress value={card.budget.percent} tone={toneForPercent(card.budget.percent)} />
-            <p className="text-xs text-muted">Sisa {formatIDR(card.budget.remaining)}</p>
+            {card.budget.categories.length > 0 ? (
+              <ul className="space-y-2 border-t border-line pt-2.5">
+                {card.budget.categories.map((cat) => {
+                  const status = statusForPercent(cat.percent);
+                  return (
+                    <li key={cat.categoryId} className="space-y-1">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="min-w-0 truncate font-medium">{cat.name}</span>
+                        <span className="flex shrink-0 items-center gap-1.5">
+                          <span className="financial text-muted">
+                            {formatIDR(cat.spent)} / {formatIDR(cat.limit)}
+                          </span>
+                          <Badge tone={status.tone}>{status.label}</Badge>
+                        </span>
+                      </div>
+                      <Progress
+                        value={cat.percent}
+                        tone={toneForPercent(cat.percent)}
+                        className="h-1.5"
+                      />
+                      {cat.spent > cat.limit ? (
+                        <p className="financial text-[11px] text-danger">
+                          Melebihi batas {formatIDR(cat.spent - cat.limit)}
+                        </p>
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : null}
+            {card.type === "budget_status" && card.categories && card.categories.length > 0 ? (
+              <div className="border-t border-line pt-2.5">
+                <p className="mb-1.5 text-xs font-semibold text-muted">
+                  Di luar alokasi kategori
+                </p>
+                <ul className="space-y-1">
+                  {card.categories.slice(0, 5).map((cat) => (
+                    <li
+                      key={cat.categoryId ?? cat.name}
+                      className="flex justify-between gap-2 text-xs"
+                    >
+                      <span className="truncate">{cat.name}</span>
+                      <span className="financial shrink-0 font-semibold text-warning">
+                        {formatIDR(cat.total)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
+        {card.items && card.items.length > 0 ? (
+          <div className="-mx-4 border-t border-line sm:-mx-5">
+            <TransactionList items={card.items.slice(0, 8)} />
           </div>
         ) : null}
 
@@ -297,7 +547,9 @@ export function AssistantCardView({
 
         {/* CTA ke halaman nyata (bukan tombol mati): kartu analisis
             mengarah ke laporan penuh, kartu budget ke halaman budget. */}
-        {card.type === "financial_summary" ? (
+        {card.type === "financial_summary" ||
+        card.type === "spending_comparison" ||
+        card.type === "cash_flow_forecast" ? (
           <Link
             href="/reports"
             className="inline-flex min-h-11 items-center text-xs font-semibold text-primary hover:underline"
@@ -310,6 +562,13 @@ export function AssistantCardView({
             className="inline-flex min-h-11 items-center text-xs font-semibold text-primary hover:underline"
           >
             Kelola budget
+          </Link>
+        ) : card.type === "invoice_list" ? (
+          <Link
+            href="/invoices"
+            className="inline-flex min-h-11 items-center text-xs font-semibold text-primary hover:underline"
+          >
+            Kelola invoice
           </Link>
         ) : null}
 

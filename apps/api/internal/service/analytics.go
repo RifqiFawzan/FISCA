@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -109,56 +110,94 @@ type CashFlowDTO struct {
 	Points []CashFlowPointDTO `json:"points"`
 }
 
+// CashFlowForecastDTO estimates next month's cash flow from historical
+// monthly averages and unpaid invoices due in that month.
+type CashFlowForecastDTO struct {
+	Period               PeriodDTO `json:"period"`
+	SufficientData       bool      `json:"sufficientData"`
+	MonthsAnalyzed       int       `json:"monthsAnalyzed"`
+	BaselineIncome       int64     `json:"baselineIncome"`
+	BaselineExpense      int64     `json:"baselineExpense"`
+	BaselineNet          int64     `json:"baselineNet"`
+	ScheduledReceivables int64     `json:"scheduledReceivables"`
+	ScheduledPayables    int64     `json:"scheduledPayables"`
+	OverdueReceivables   int64     `json:"overdueReceivables"`
+	OverduePayables      int64     `json:"overduePayables"`
+	EstimatedIncome      int64     `json:"estimatedIncome"`
+	EstimatedExpense     int64     `json:"estimatedExpense"`
+	EstimatedNet         int64     `json:"estimatedNet"`
+	Assumptions          []string  `json:"assumptions"`
+	Limitations          []string  `json:"limitations"`
+}
+
 // Dashboard builds everything the Home screen needs in one request.
 func (s *Service) Dashboard(ctx context.Context, q *generated.Queries, userID uuid.UUID, periodRaw string) (DashboardDTO, error) {
-	r, err := s.resolvePeriod(ctx, q, userID, periodRaw)
+	r, loc, err := s.resolvePeriodAndLoc(ctx, q, userID, periodRaw)
 	if err != nil {
 		return DashboardDTO{}, err
 	}
 
-	totals, err := q.GetPeriodTotals(ctx, generated.GetPeriodTotalsParams{
-		UserID: pgUUIDValue(userID),
-		FromTs: timeStampValue(r.Start),
-		ToTs:   timeStampValue(r.End),
-	})
-	if err != nil {
-		return DashboardDTO{}, mapDBError(err)
-	}
+	var (
+		totals     generated.GetPeriodTotalsRow
+		accounts   []AccountDTO
+		recentDTO  []TransactionDTO
+		categories []CategorySpendDTO
+		trend      []MonthlyTotalDTO
+		budget     *BudgetDTO
+	)
 
-	accounts, err := s.ListAccounts(ctx, q, userID)
-	if err != nil {
+	if err := s.runParallel(ctx, q,
+		func(gctx context.Context) error {
+			var err error
+			totals, err = q.GetPeriodTotals(gctx, generated.GetPeriodTotalsParams{
+				UserID: pgUUIDValue(userID),
+				FromTs: timeStampValue(r.Start),
+				ToTs:   timeStampValue(r.End),
+			})
+			return mapDBError(err)
+		},
+		func(gctx context.Context) error {
+			var err error
+			accounts, err = s.ListAccounts(gctx, q, userID)
+			return err
+		},
+		func(gctx context.Context) error {
+			recent, err := q.GetRecentTransactions(gctx, generated.GetRecentTransactionsParams{
+				UserID: pgUUIDValue(userID),
+				Limit:  5,
+			})
+			if err != nil {
+				return mapDBError(err)
+			}
+			cache := newTxNameCache(gctx, q, pgUUIDValue(userID))
+			out := make([]TransactionDTO, 0, len(recent))
+			for _, row := range recent {
+				out = append(out, transactionDTO(row, cache))
+			}
+			recentDTO = out
+			return nil
+		},
+		func(gctx context.Context) error {
+			var err error
+			categories, err = s.categoryBreakdown(gctx, q, userID, r)
+			return err
+		},
+		func(gctx context.Context) error {
+			var err error
+			trend, err = s.monthlyTrend(gctx, q, userID, period.Shift(r, -5, loc), r)
+			return err
+		},
+		func(gctx context.Context) error {
+			var err error
+			budget, err = s.budgetForPeriod(gctx, q, userID, r)
+			return err
+		},
+	); err != nil {
 		return DashboardDTO{}, err
 	}
 
-	recent, err := q.GetRecentTransactions(ctx, generated.GetRecentTransactionsParams{
-		UserID: pgUUIDValue(userID),
-		Limit:  5,
-	})
-	if err != nil {
-		return DashboardDTO{}, mapDBError(err)
-	}
-	cache := newTxNameCache(ctx, q, pgUUIDValue(userID))
-	recentDTO := make([]TransactionDTO, 0, len(recent))
-	for _, row := range recent {
-		recentDTO = append(recentDTO, transactionDTO(row, cache))
-	}
-
-	categories, err := s.categoryBreakdown(ctx, q, userID, r)
-	if err != nil {
-		return DashboardDTO{}, err
-	}
 	if len(categories) > 6 {
 		categories = categories[:6]
-	}
-
-	trend, err := s.monthlyTrend(ctx, q, userID, period.Shift(r, -5, s.location(ctx, q, userID)), r)
-	if err != nil {
-		return DashboardDTO{}, err
-	}
-
-	budget, err := s.budgetForPeriod(ctx, q, userID, r)
-	if err != nil {
-		return DashboardDTO{}, err
 	}
 
 	return DashboardDTO{
@@ -174,26 +213,40 @@ func (s *Service) Dashboard(ctx context.Context, q *generated.Queries, userID uu
 
 // FinancialSummary aggregates the selected period plus the previous one.
 func (s *Service) FinancialSummary(ctx context.Context, q *generated.Queries, userID uuid.UUID, periodRaw string) (FinancialSummaryDTO, error) {
-	r, err := s.resolvePeriod(ctx, q, userID, periodRaw)
+	r, loc, err := s.resolvePeriodAndLoc(ctx, q, userID, periodRaw)
 	if err != nil {
 		return FinancialSummaryDTO{}, err
 	}
-	prev := period.Shift(r, -1, s.location(ctx, q, userID))
+	prev := period.Shift(r, -1, loc)
 
-	currentTotals, err := totalsFor(ctx, q, userID, r)
-	if err != nil {
-		return FinancialSummaryDTO{}, err
-	}
-	prevTotals, err := totalsFor(ctx, q, userID, prev)
-	if err != nil {
-		return FinancialSummaryDTO{}, err
-	}
-	categories, err := s.categoryBreakdown(ctx, q, userID, r)
-	if err != nil {
-		return FinancialSummaryDTO{}, err
-	}
-	trend, err := s.monthlyTrend(ctx, q, userID, period.Shift(r, -5, s.location(ctx, q, userID)), r)
-	if err != nil {
+	var (
+		currentTotals SummaryDTO
+		prevTotals    SummaryDTO
+		categories    []CategorySpendDTO
+		trend         []MonthlyTotalDTO
+	)
+	if err := s.runParallel(ctx, q,
+		func(gctx context.Context) error {
+			var err error
+			currentTotals, err = totalsFor(gctx, q, userID, r)
+			return err
+		},
+		func(gctx context.Context) error {
+			var err error
+			prevTotals, err = totalsFor(gctx, q, userID, prev)
+			return err
+		},
+		func(gctx context.Context) error {
+			var err error
+			categories, err = s.categoryBreakdown(gctx, q, userID, r)
+			return err
+		},
+		func(gctx context.Context) error {
+			var err error
+			trend, err = s.monthlyTrend(gctx, q, userID, period.Shift(r, -5, loc), r)
+			return err
+		},
+	); err != nil {
 		return FinancialSummaryDTO{}, err
 	}
 
@@ -257,11 +310,10 @@ func (s *Service) LargestTransactions(ctx context.Context, q *generated.Queries,
 // UnusualSpending flags categories whose current spend is far above their
 // median monthly spend. It reports insufficient data instead of guessing.
 func (s *Service) UnusualSpending(ctx context.Context, q *generated.Queries, userID uuid.UUID, periodRaw, categoryID string) (UnusualSpendingDTO, error) {
-	r, err := s.resolvePeriod(ctx, q, userID, periodRaw)
+	r, loc, err := s.resolvePeriodAndLoc(ctx, q, userID, periodRaw)
 	if err != nil {
 		return UnusualSpendingDTO{}, err
 	}
-	loc := s.location(ctx, q, userID)
 	historyStart := period.Shift(r, -6, loc)
 
 	params := generated.GetMonthlyCategoryTotalsParams{
@@ -364,32 +416,45 @@ func (s *Service) UnusualSpending(ctx context.Context, q *generated.Queries, use
 
 // SpendingComparison compares the period with the previous period.
 func (s *Service) SpendingComparison(ctx context.Context, q *generated.Queries, userID uuid.UUID, periodRaw string) (SpendingComparisonDTO, error) {
-	r, err := s.resolvePeriod(ctx, q, userID, periodRaw)
+	r, loc, err := s.resolvePeriodAndLoc(ctx, q, userID, periodRaw)
 	if err != nil {
 		return SpendingComparisonDTO{}, err
 	}
-	loc := s.location(ctx, q, userID)
 	prev := period.Shift(r, -1, loc)
 
-	currentTotals, err := totalsFor(ctx, q, userID, r)
-	if err != nil {
+	var (
+		currentTotals SummaryDTO
+		prevTotals    SummaryDTO
+		currentCats   []generated.GetSpendingByCategoryRow
+		prevCats      []generated.GetSpendingByCategoryRow
+	)
+	if err := s.runParallel(ctx, q,
+		func(gctx context.Context) error {
+			var err error
+			currentTotals, err = totalsFor(gctx, q, userID, r)
+			return err
+		},
+		func(gctx context.Context) error {
+			var err error
+			prevTotals, err = totalsFor(gctx, q, userID, prev)
+			return err
+		},
+		func(gctx context.Context) error {
+			var err error
+			currentCats, err = q.GetSpendingByCategory(gctx, generated.GetSpendingByCategoryParams{
+				UserID: pgUUIDValue(userID), FromTs: timeStampValue(r.Start), ToTs: timeStampValue(r.End),
+			})
+			return mapDBError(err)
+		},
+		func(gctx context.Context) error {
+			var err error
+			prevCats, err = q.GetSpendingByCategory(gctx, generated.GetSpendingByCategoryParams{
+				UserID: pgUUIDValue(userID), FromTs: timeStampValue(prev.Start), ToTs: timeStampValue(prev.End),
+			})
+			return mapDBError(err)
+		},
+	); err != nil {
 		return SpendingComparisonDTO{}, err
-	}
-	prevTotals, err := totalsFor(ctx, q, userID, prev)
-	if err != nil {
-		return SpendingComparisonDTO{}, err
-	}
-	currentCats, err := q.GetSpendingByCategory(ctx, generated.GetSpendingByCategoryParams{
-		UserID: pgUUIDValue(userID), FromTs: timeStampValue(r.Start), ToTs: timeStampValue(r.End),
-	})
-	if err != nil {
-		return SpendingComparisonDTO{}, mapDBError(err)
-	}
-	prevCats, err := q.GetSpendingByCategory(ctx, generated.GetSpendingByCategoryParams{
-		UserID: pgUUIDValue(userID), FromTs: timeStampValue(prev.Start), ToTs: timeStampValue(prev.End),
-	})
-	if err != nil {
-		return SpendingComparisonDTO{}, mapDBError(err)
 	}
 
 	type pair struct {
@@ -483,20 +548,159 @@ func (s *Service) CashFlow(ctx context.Context, q *generated.Queries, userID uui
 	return CashFlowDTO{Period: periodDTO(r), Bucket: bucket, Points: points}, nil
 }
 
+// CashFlowForecast estimates next month's cash flow from up to three completed
+// historical months plus unpaid invoices due in that month.
+func (s *Service) CashFlowForecast(ctx context.Context, q *generated.Queries, userID uuid.UUID) (CashFlowForecastDTO, error) {
+	loc := s.location(ctx, q, userID)
+	now := s.Now()
+	nowLocal := now.In(loc)
+	curr := period.CurrentMonth(loc, now)
+	next := period.Shift(curr, 1, loc)
+	histStart := period.Shift(curr, -3, loc)
+
+	var (
+		rows    []generated.GetMonthlyTotalsRow
+		dueNext generated.SumUnpaidInvoicesDueBetweenRow
+		overdue generated.SumUnpaidInvoicesOverdueRow
+	)
+	if err := s.runParallel(ctx, q,
+		func(gctx context.Context) error {
+			var err error
+			rows, err = q.GetMonthlyTotals(gctx, generated.GetMonthlyTotalsParams{
+				UserID: pgUUIDValue(userID),
+				FromTs: timeStampValue(histStart.Start),
+				ToTs:   timeStampValue(curr.Start),
+			})
+			return mapDBError(err)
+		},
+		func(gctx context.Context) error {
+			var err error
+			dueNext, err = q.SumUnpaidInvoicesDueBetween(gctx, generated.SumUnpaidInvoicesDueBetweenParams{
+				UserID:   pgUUIDValue(userID),
+				FromDate: dateValue(next.StartDate),
+				ToDate:   dateValue(next.EndDate),
+			})
+			return mapDBError(err)
+		},
+		func(gctx context.Context) error {
+			var err error
+			overdue, err = q.SumUnpaidInvoicesOverdue(gctx, generated.SumUnpaidInvoicesOverdueParams{
+				UserID:     pgUUIDValue(userID),
+				BeforeDate: dateValue(nowLocal),
+			})
+			return mapDBError(err)
+		},
+	); err != nil {
+		return CashFlowForecastDTO{}, err
+	}
+
+	var monthsAnalyzed int
+	var baselineIncome, baselineExpense int64
+	usedCurrentPartial := false
+
+	if len(rows) > 0 {
+		monthsAnalyzed = len(rows)
+		var sumIn, sumOut int64
+		for _, row := range rows {
+			sumIn += row.Income
+			sumOut += row.Expense
+		}
+		baselineIncome = sumIn / int64(monthsAnalyzed)
+		baselineExpense = sumOut / int64(monthsAnalyzed)
+	} else {
+		currTotals, err := totalsFor(ctx, q, userID, curr)
+		if err != nil {
+			return CashFlowForecastDTO{}, err
+		}
+		if currTotals.Income > 0 || currTotals.Expense > 0 {
+			monthsAnalyzed = 1
+			baselineIncome = currTotals.Income
+			baselineExpense = currTotals.Expense
+			usedCurrentPartial = true
+		}
+	}
+	baselineNet := baselineIncome - baselineExpense
+
+	estimatedIncome := baselineIncome + dueNext.ReceivableTotal
+	estimatedExpense := baselineExpense + dueNext.PayableTotal
+	estimatedNet := estimatedIncome - estimatedExpense
+	sufficient := monthsAnalyzed >= 2 && !usedCurrentPartial
+
+	assumptions := []string{}
+	limitations := []string{}
+	if usedCurrentPartial {
+		assumptions = append(assumptions, "Basis historis memakai transaksi bulan berjalan karena belum ada bulan penuh sebelumnya.")
+	} else if monthsAnalyzed > 0 {
+		assumptions = append(assumptions, fmt.Sprintf("Basis historis diambil dari rata-rata %d bulan selesai terakhir.", monthsAnalyzed))
+	}
+	assumptions = append(assumptions, "Invoice belum dibayar yang jatuh tempo pada bulan target ditambahkan ke sisi pemasukan atau pengeluaran.")
+
+	if monthsAnalyzed == 0 {
+		limitations = append(limitations, "Belum ada riwayat transaksi historis; estimasi hanya bersumber dari invoice jatuh tempo bulan depan.")
+	} else if monthsAnalyzed < 2 || usedCurrentPartial {
+		limitations = append(limitations, "Butuh minimal 2 bulan kalender penuh riwayat transaksi agar proyeksi lebih stabil.")
+	}
+	if dueNext.PayableTotal > 0 || dueNext.ReceivableTotal > 0 {
+		limitations = append(limitations, "Jika invoice bulan depan termasuk pengeluaran rutin yang sudah tercermin di rata-rata historis, nilainya berpotensi terhitung ganda.")
+	}
+	if overdue.PayableTotal > 0 || overdue.ReceivableTotal > 0 {
+		limitations = append(limitations, "Terdapat invoice lewat jatuh tempo yang belum masuk hitungan bulan target.")
+	}
+	limitations = append(limitations, "FISCA belum memodelkan jadwal gaji atau langganan otomatis secara terpisah.")
+
+	return CashFlowForecastDTO{
+		Period:               periodDTO(next),
+		SufficientData:       sufficient,
+		MonthsAnalyzed:       monthsAnalyzed,
+		BaselineIncome:       baselineIncome,
+		BaselineExpense:      baselineExpense,
+		BaselineNet:          baselineNet,
+		ScheduledReceivables: dueNext.ReceivableTotal,
+		ScheduledPayables:    dueNext.PayableTotal,
+		OverdueReceivables:   overdue.ReceivableTotal,
+		OverduePayables:      overdue.PayableTotal,
+		EstimatedIncome:      estimatedIncome,
+		EstimatedExpense:     estimatedExpense,
+		EstimatedNet:         estimatedNet,
+		Assumptions:          assumptions,
+		Limitations:          limitations,
+	}, nil
+}
+
 // ---------------------------------------------------------------------------
 // helpers
 // ---------------------------------------------------------------------------
 
 func (s *Service) resolvePeriod(ctx context.Context, q *generated.Queries, userID uuid.UUID, raw string) (period.Range, error) {
+	r, _, err := s.resolvePeriodAndLoc(ctx, q, userID, raw)
+	return r, err
+}
+
+func (s *Service) resolvePeriodAndLoc(ctx context.Context, q *generated.Queries, userID uuid.UUID, raw string) (period.Range, *time.Location, error) {
 	tz, err := s.UserTimezone(ctx, q, userID)
 	if err != nil {
-		return period.Range{}, err
+		return period.Range{}, nil, err
 	}
-	r, err := period.Parse(raw, period.Location(tz), s.Now())
+	loc := period.Location(tz)
+	r, err := period.Parse(raw, loc, s.Now())
 	if err != nil {
-		return period.Range{}, Invalid("period", err.Error())
+		return period.Range{}, nil, Invalid("period", err.Error())
 	}
-	return r, nil
+	return r, loc, nil
+}
+
+// periodSummary returns just income/expense/net for a period without loading
+// accounts, recent rows, trends, or budgets.
+func (s *Service) periodSummary(ctx context.Context, q *generated.Queries, userID uuid.UUID, raw string) (PeriodDTO, SummaryDTO, error) {
+	r, err := s.resolvePeriod(ctx, q, userID, raw)
+	if err != nil {
+		return PeriodDTO{}, SummaryDTO{}, err
+	}
+	sum, err := totalsFor(ctx, q, userID, r)
+	if err != nil {
+		return PeriodDTO{}, SummaryDTO{}, err
+	}
+	return periodDTO(r), sum, nil
 }
 
 func totalsFor(ctx context.Context, q *generated.Queries, userID uuid.UUID, r period.Range) (SummaryDTO, error) {

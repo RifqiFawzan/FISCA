@@ -12,8 +12,9 @@ import (
 )
 
 // segmentSplitRe separates the items of one sentence. Indonesian writers use
-// conjunctions as often as commas, so both are treated as separators.
-var segmentSplitRe = regexp.MustCompile(`\s*(?:,|;|\bdan\b|\bterus\b|\blalu\b|\bplus\b)\s*`)
+// conjunctions as often as commas, so both are treated as separators; the
+// plus sign and ampersand are common item separators in casual typing.
+var segmentSplitRe = regexp.MustCompile(`\s*(?:,|;|\+|&|\bdan\b|\bterus\b|\blalu\b|\bplus\b|\bsama\s+dengan\b)\s*`)
 
 // multiSegment is one parsed item of a multi-transaction sentence.
 type multiSegment struct {

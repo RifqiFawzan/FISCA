@@ -40,6 +40,7 @@ func New(opts Options) *gin.Engine {
 	router.Use(
 		middleware.RequestID(),
 		middleware.StructuredLogger(),
+		middleware.Gzip(),
 		gin.CustomRecovery(func(c *gin.Context, recovered any) {
 			// Tanpa baris ini panic "silent": hanya status500 yang tercatat,
 			// tanpa nilai panic maupun stack, sehingga500 mustahil ditelusuri.

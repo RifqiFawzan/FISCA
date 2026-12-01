@@ -219,19 +219,29 @@ func (s *Service) budgetForPeriod(ctx context.Context, q *generated.Queries, use
 }
 
 func (s *Service) budgetStatus(ctx context.Context, q *generated.Queries, userID uuid.UUID, budget generated.Budget) (BudgetDTO, error) {
-	spend, err := q.GetBudgetSpend(ctx, generated.GetBudgetSpendParams{
-		BudgetID: budget.ID,
-		UserID:   pgUUIDValue(userID),
-	})
-	if err != nil {
-		return BudgetDTO{}, mapDBError(err)
-	}
-	rows, err := q.GetCategoryBudgetSpend(ctx, generated.GetCategoryBudgetSpendParams{
-		BudgetID: budget.ID,
-		UserID:   pgUUIDValue(userID),
-	})
-	if err != nil {
-		return BudgetDTO{}, mapDBError(err)
+	var (
+		spend generated.GetBudgetSpendRow
+		rows  []generated.GetCategoryBudgetSpendRow
+	)
+	if err := s.runParallel(ctx, q,
+		func(gctx context.Context) error {
+			var err error
+			spend, err = q.GetBudgetSpend(gctx, generated.GetBudgetSpendParams{
+				BudgetID: budget.ID,
+				UserID:   pgUUIDValue(userID),
+			})
+			return mapDBError(err)
+		},
+		func(gctx context.Context) error {
+			var err error
+			rows, err = q.GetCategoryBudgetSpend(gctx, generated.GetCategoryBudgetSpendParams{
+				BudgetID: budget.ID,
+				UserID:   pgUUIDValue(userID),
+			})
+			return mapDBError(err)
+		},
+	); err != nil {
+		return BudgetDTO{}, err
 	}
 
 	categories := make([]BudgetCategoryStatus, 0, len(rows))
