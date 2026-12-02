@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { Eye, EyeOff, LogIn } from "lucide-react";
 
@@ -146,13 +147,16 @@ export function LoginView() {
     <main className="flex min-h-dvh items-center justify-center bg-canvas px-4 py-10">
       <div className="w-full max-w-sm">
         <div className="mb-6 flex items-center gap-3">
-          <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-gradient-to-br from-primary to-primary-deep text-sm font-extrabold text-on-primary">
-            F
+          <span className="rounded-md bg-white p-1.5">
+            <Image
+              src="/brand/fisca-wordmark.png"
+              alt="FISCA — Keuangan pribadi yang lebih jernih"
+              width={210}
+              height={70}
+              priority
+              className="h-[54px] w-[162px] object-contain"
+            />
           </span>
-          <div>
-            <p className="text-lg font-extrabold tracking-tight">FISCA</p>
-            <p className="text-xs text-muted">Keuangan pribadi yang lebih jernih</p>
-          </div>
         </div>
 
         <div className="glass-panel rounded-xl px-5 py-6">

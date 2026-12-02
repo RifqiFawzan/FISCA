@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Plus_Jakarta_Sans } from "next/font/google";
+import { ServiceWorkerRegistration } from "@/components/pwa/service-worker-registration";
 import "./globals.css";
 
 const plusJakarta = Plus_Jakarta_Sans({
@@ -16,6 +17,19 @@ export const metadata: Metadata = {
   description:
     "Catat transaksi lewat suara atau chat, pahami arus kas, dan kelola budget bulanan dalam satu tempat.",
   applicationName: "FISCA",
+  manifest: "/manifest.webmanifest",
+  icons: {
+    icon: [
+      { url: "/icons/fisca-192.png", sizes: "192x192", type: "image/png" },
+      { url: "/icons/fisca-512.png", sizes: "512x512", type: "image/png" },
+    ],
+    apple: "/icons/apple-touch-icon.png",
+  },
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "black-translucent",
+    title: "FISCA",
+  },
 };
 
 export const viewport: Viewport = {
@@ -33,6 +47,7 @@ export default function RootLayout({
   return (
     <html lang="id" className={`${plusJakarta.variable} h-full`}>
       <body className="min-h-full bg-canvas text-foreground">
+        <ServiceWorkerRegistration />
         {children}
       </body>
     </html>

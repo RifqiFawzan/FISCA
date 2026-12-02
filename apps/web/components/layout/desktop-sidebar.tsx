@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import Image from "next/image";
 import { usePathname } from "next/navigation";
 import { MessagesSquare } from "lucide-react";
 
@@ -31,15 +32,17 @@ export function DesktopSidebar() {
       <div className="flex h-16 shrink-0 items-center px-2 lg:px-5">
         <Link
           href="/home"
-          aria-label="F FISCA · Beranda"
+          aria-label="FISCA · Beranda"
           className="flex min-h-11 w-full items-center justify-center gap-3 rounded-md lg:w-auto lg:justify-start"
         >
-          <span
-            aria-hidden
-            className="grid size-9 shrink-0 place-items-center rounded-lg bg-gradient-to-br from-primary to-primary-deep text-sm font-extrabold text-on-primary"
-          >
-            F
-          </span>
+          <Image
+            src="/icons/fisca-192.png"
+            alt=""
+            width={40}
+            height={40}
+            priority
+            className="size-9 shrink-0 rounded-lg bg-[#e8fff2] p-1"
+          />
           <span className="hidden text-lg font-extrabold tracking-tight lg:block">
             FISCA
           </span>
