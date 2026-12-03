@@ -1,6 +1,7 @@
 package service
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -173,3 +174,37 @@ func TestFindCorrectionTargetMatching(t *testing.T) {
 	}
 }
 
+func TestCorrectionChangeSummary(t *testing.T) {
+	amount := func(v int64) *int64 { return &v }
+	target := &TransactionDTO{Description: "Kopi susu", Amount: 18_000}
+
+	got := correctionChangeSummary(correction{amount: amount(15_000)}, target)
+	if !strings.Contains(got, "Rp18.000") || !strings.Contains(got, "Rp15.000") {
+		t.Errorf("summary = %q, want old and new amounts", got)
+	}
+
+	got = correctionChangeSummary(correction{description: "Teh"}, target)
+	if !strings.Contains(got, "Teh") {
+		t.Errorf("summary = %q, want new description", got)
+	}
+
+	if got := correctionChangeSummary(correction{}, target); got != "" {
+		t.Errorf("empty change summary = %q, want empty", got)
+	}
+}
+
+// "ganti oli motor ke bengkel 150rb" is a purchase, not an edit: it is only
+// treated as a correction when the target exists. Here "oli motor" matches
+// nothing, so the caller falls through to the normal flow.
+func TestCorrectionTargetNotFoundFallsThrough(t *testing.T) {
+	corr := detectCorrection("ganti oli motor ke bengkel 150rb")
+	if !corr.match || corr.target != "oli motor" {
+		t.Fatalf("detectCorrection = %+v, want match with target %q", corr, "oli motor")
+	}
+	items := []TransactionDTO{
+		{ID: "1", Description: "Kopi susu", Amount: 18_000},
+	}
+	if got := findCorrectionTargetMatching(items, corr.target, corr.targetAmount); got != nil {
+		t.Errorf("target %q unexpectedly matched %v", corr.target, got)
+	}
+}

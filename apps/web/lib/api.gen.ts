@@ -2865,7 +2865,7 @@ export interface components {
          * @description Kontrak visual asisten (plan.md §7.3)
          * @enum {string}
          */
-        AssistantCardType: "transaction_result" | "clarification" | "financial_summary" | "spending_comparison" | "historical_search" | "largest_transaction" | "unusual_spending" | "budget_status" | "budget_proposal" | "invoice_list" | "cash_flow_forecast" | "recommendation" | "account_balance" | "delete_confirmation" | "error";
+        AssistantCardType: "transaction_result" | "clarification" | "financial_summary" | "spending_comparison" | "historical_search" | "largest_transaction" | "unusual_spending" | "budget_status" | "budget_proposal" | "invoice_list" | "cash_flow_forecast" | "recommendation" | "account_balance" | "delete_confirmation" | "correction_confirmation" | "error";
         AssistantRequest: {
             /** Format: uuid */
             conversationId?: string;
@@ -2900,6 +2900,13 @@ export interface components {
             /** Format: uuid */
             draftId?: string;
             draft?: components["schemas"]["TransactionDraft"];
+            proposed?: components["schemas"]["TransactionPatch"];
+        };
+        /** @description Perubahan yang akan diterapkan kartu konfirmasi koreksi */
+        TransactionPatch: {
+            /** Format: int64 */
+            amount?: number;
+            description?: string;
         };
         AssistantReply: {
             /** Format: uuid */

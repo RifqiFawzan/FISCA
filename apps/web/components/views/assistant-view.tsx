@@ -40,6 +40,7 @@ const SUGGESTIONS = [
 const INTERACTIVE_CARD_TYPES = new Set([
   "budget_proposal",
   "delete_confirmation",
+  "correction_confirmation",
   "clarification",
   "error",
 ]);

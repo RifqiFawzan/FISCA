@@ -216,3 +216,22 @@ func TestLeftoverTextStripsMoneyAndISODate(t *testing.T) {
 	}
 }
 
+func TestSingleAmountFromText(t *testing.T) {
+	cases := []struct {
+		input string
+		want  int64
+		ok    bool
+	}{
+		{input: "beli kopi 18rb", want: 18_000, ok: true},
+		{input: "beli kopi 18rb, sisa uang 200rb", want: 0, ok: false},
+		{input: "gaji 5jt masuk, potong pajak 250rb", want: 0, ok: false},
+		{input: "makan 25rb kembalian 5rb", want: 0, ok: false},
+		{input: "beli buku 75.000", want: 75_000, ok: true},
+	}
+	for _, tc := range cases {
+		got, ok := singleAmountFromText(tc.input)
+		if ok != tc.ok || got != tc.want {
+			t.Errorf("singleAmountFromText(%q) = (%d, %v), want (%d, %v)", tc.input, got, ok, tc.want, tc.ok)
+		}
+	}
+}

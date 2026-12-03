@@ -473,6 +473,7 @@ func TestContractMatchesLiveAPI(t *testing.T) {
 		"estimasi cash flow bulan depan",               // cash_flow_forecast
 		"halo apa kabar",                               // recommendation
 		"cek saldo",                                    // account_balance
+		"ubah kopi uji jadi 15rb",                      // correction_confirmation (koreksi menunggu konfirmasi, belum berubah)
 		"hapus transaksi kopi uji",                     // delete_confirmation (kandidat; penghapusan baru jalan lewat tombol)
 	}
 	var conversationID string

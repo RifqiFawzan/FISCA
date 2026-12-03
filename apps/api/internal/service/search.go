@@ -457,6 +457,19 @@ func parseAmountFromText(text string) (int64, bool) {
 	return 0, false
 }
 
+// singleAmountFromText returns the amount only when the sentence carries
+// exactly one monetary figure. A sentence with several figures is ambiguous
+// ("beli kopi 18rb, sisa uang 200rb" has two), so it reports false instead of
+// summing them into a wrong total.
+func singleAmountFromText(text string) (int64, bool) {
+	cleaned := dayOfMonthRe.ReplaceAllString(strings.ToLower(text), " ")
+	matches := amountTokenRe.FindAllStringSubmatch(cleaned, -1)
+	if len(matches) != 1 {
+		return 0, false
+	}
+	return parseRupiahNumber(matches[0][1], matches[0][2])
+}
+
 // parseExplicitMoneyAmount sums monetary tokens that carry an explicit Rupiah
 // unit or thousand separators, avoiding bare numbers or product tokens.
 func parseExplicitMoneyAmount(text string) (int64, bool) {

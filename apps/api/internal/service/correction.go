@@ -170,15 +170,24 @@ func meaningfulTokens(raw string) []string {
 	return out
 }
 
-// applyCorrection edits an existing transaction through the versioned update
-// path, so the audit trail and the optimistic lock behave exactly as they do
-// for a manual edit.
+// correctionTargetFound reports whether the correction's target resolves to an
+// active transaction. HandleMessage uses it to decide between the correction
+// path and the normal intent flow before any write happens.
+func (s *Service) correctionTargetFound(ctx context.Context, q *generated.Queries, userID uuid.UUID, corr correction) bool {
+	page, err := s.ListTransactions(ctx, q, userID, ListTransactionsInput{Limit: 50})
+	if err != nil {
+		return false
+	}
+	return findCorrectionTargetMatching(page.Items, corr.target, corr.targetAmount) != nil
+}
+
+// applyCorrection shows the intended edit as a confirmation card. Like delete,
+// a correction never changes a row here: the user must confirm first.
 func (s *Service) applyCorrection(
 	ctx context.Context,
 	q *generated.Queries,
 	userID uuid.UUID,
 	corr correction,
-	wc WriteContext,
 ) (string, Card, error) {
 	page, err := s.ListTransactions(ctx, q, userID, ListTransactionsInput{Limit: 50})
 	if err != nil {
@@ -187,6 +196,8 @@ func (s *Service) applyCorrection(
 
 	target := findCorrectionTargetMatching(page.Items, corr.target, corr.targetAmount)
 	if target == nil {
+		// HandleMessage already fell through when the target was missing; this
+		// branch only guards a race between that check and this write.
 		body := "Transaksi yang cocok tidak ditemukan."
 		if corr.target != "" {
 			body = fmt.Sprintf("Tidak ada transaksi berdeskripsi %q. Sebutkan deskripsinya, misalnya: ubah kopi jadi 15rb.", corr.target)
@@ -200,14 +211,7 @@ func (s *Service) applyCorrection(
 		}, nil
 	}
 
-	in := UpdateTransactionInput{Version: target.Version}
-	if corr.amount != nil {
-		in.Amount = corr.amount
-	}
-	if corr.description != "" {
-		in.Description = &corr.description
-	}
-	if in.Amount == nil && in.Description == nil {
+	if corr.amount == nil && corr.description == "" {
 		body := "Sebutkan nominal atau deskripsi barunya, misalnya: ubah kopi jadi 15rb."
 		return body, Card{
 			Type:          "clarification",
@@ -218,16 +222,34 @@ func (s *Service) applyCorrection(
 		}, nil
 	}
 
-	updated, err := s.UpdateTransaction(ctx, q, userID, target.ID, in, wc)
-	if err != nil {
-		return "", Card{}, err
+	reply := fmt.Sprintf("Transaksi ditemukan: **%s** sebesar Rp%s (%s).",
+		target.Description, formatRupiahPlain(target.Amount), shortISODate(target.OccurredAt))
+	proposed := &TransactionPatchDTO{Amount: corr.amount}
+	if corr.description != "" {
+		description := corr.description
+		proposed.Description = &description
 	}
-
-	reply := fmt.Sprintf("%s dikoreksi jadi Rp%s.", updated.Description, formatRupiahPlain(updated.Amount))
 	return reply, Card{
-		Type:        "transaction_result",
-		Title:       "Transaksi dikoreksi",
-		Body:        reply,
-		Transaction: &updated,
+		Type:        "correction_confirmation",
+		Title:       "Koreksi transaksi?",
+		Body:        correctionChangeSummary(corr, target),
+		Transaction: target,
+		Proposed:    proposed,
 	}, nil
+}
+
+// correctionChangeSummary spells out what a confirmation would change, so the
+// card shows the intended edit without having applied it.
+func correctionChangeSummary(corr correction, target *TransactionDTO) string {
+	var parts []string
+	if corr.amount != nil {
+		parts = append(parts, fmt.Sprintf("nominal Rp%s menjadi Rp%s", formatRupiahPlain(target.Amount), formatRupiahPlain(*corr.amount)))
+	}
+	if corr.description != "" {
+		parts = append(parts, fmt.Sprintf("deskripsi menjadi %q", corr.description))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "Akan diubah: " + strings.Join(parts, ", ") + "."
 }

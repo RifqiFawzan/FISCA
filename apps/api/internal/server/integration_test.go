@@ -677,9 +677,9 @@ func TestMultiTransactionFallsBackWhenAmountMissing(t *testing.T) {
 	}
 }
 
-// PRD §22.3 / ISSUE-13: "ubah kopi jadi 15rb" edits the existing row through
-// the versioned update path instead of creating a new transaction.
-func TestChatCorrectionUpdatesTransactionAndAudits(t *testing.T) {
+// PRD §22.3 / ISSUE-13: "ubah kopi jadi 15rb" menampilkan kartu konfirmasi
+// seperti hapus; baris tidak berubah sampai pengguna menyetujui.
+func TestChatCorrectionRequiresConfirmation(t *testing.T) {
 	e := newEnv(t)
 	user := e.newUser()
 	acc := e.defaultAccount(user)
@@ -709,31 +709,22 @@ func TestChatCorrectionUpdatesTransactionAndAudits(t *testing.T) {
 		t.Fatalf("correct = %d: %s", corrected.Status, corrected.Raw)
 	}
 	card := dataOf(corrected)["card"].(map[string]any)
-	if card["type"] != "transaction_result" {
-		t.Fatalf("card type = %v, want transaction_result (body: %s)", card["type"], corrected.Raw)
+	if card["type"] != "correction_confirmation" {
+		t.Fatalf("card type = %v, want correction_confirmation (body: %s)", card["type"], corrected.Raw)
 	}
 	transaction := card["transaction"].(map[string]any)
 	if transaction["id"] != txID {
-		t.Fatalf("correction created a new row: %v vs %v", transaction["id"], txID)
+		t.Fatalf("correction pointed at %v, want %v", transaction["id"], txID)
 	}
-	if transaction["amount"] != float64(15000) {
-		t.Fatalf("amount = %v, want 15000", transaction["amount"])
-	}
-	if transaction["version"].(float64) < 2 {
-		t.Fatalf("version = %v, want >= 2 after an edit", transaction["version"])
+	if transaction["amount"] != float64(18000) {
+		t.Fatalf("amount = %v, want 18000 (unchanged before confirmation)", transaction["amount"])
 	}
 
-	// Still exactly one row, and the balance moved by the difference only.
-	list := e.call(user, http.MethodGet, "/api/v1/transactions?limit=10", nil, "")
-	if rows, _ := dataOf(list)["items"].([]any); len(rows) != 1 {
-		t.Fatalf("rows = %d, want 1", len(rows))
-	}
-	// Lowering an expense from 18000 to 15000 leaves 3000 more in the account.
-	if after := e.balance(user, acc); after != afterCreate+3000 {
-		t.Fatalf("balance = %v, want %v", after, afterCreate+3000)
+	// No row changed: the balance still reflects the original 18000 expense.
+	if after := e.balance(user, acc); after != afterCreate {
+		t.Fatalf("balance = %v, want %v (no edit before confirmation)", after, afterCreate)
 	}
 
-	// The audit trail records the edit.
 	var updates int
 	if err := e.pool.QueryRow(context.Background(),
 		`SELECT COUNT(*) FROM audit_logs
@@ -741,13 +732,14 @@ func TestChatCorrectionUpdatesTransactionAndAudits(t *testing.T) {
 		txID).Scan(&updates); err != nil {
 		t.Fatalf("audit query: %v", err)
 	}
-	if updates == 0 {
-		t.Fatal("correction left no audit row")
+	if updates != 0 {
+		t.Fatalf("correction wrote %d audit rows before confirmation", updates)
 	}
 }
 
-// A correction with no matching transaction must clarify, not invent a row.
-func TestChatCorrectionWithoutMatchClarifies(t *testing.T) {
+// A correction whose target does not exist falls through to the normal intent
+// flow instead of answering "not found": it must not invent or edit a row.
+func TestChatCorrectionWithoutMatchFallsThrough(t *testing.T) {
 	e := newEnv(t)
 	user := e.newUser()
 	acc := e.defaultAccount(user)
@@ -760,8 +752,10 @@ func TestChatCorrectionWithoutMatchClarifies(t *testing.T) {
 		t.Fatalf("correct = %d: %s", r.Status, r.Raw)
 	}
 	card := dataOf(r)["card"].(map[string]any)
-	if card["type"] != "clarification" {
-		t.Fatalf("card type = %v, want clarification (body: %s)", card["type"], r.Raw)
+	// "ubah sepatu jadi 500rb" has no matching row, so it routes to the normal
+	// flow (heuristic sees no action verb) and not a correction clarification.
+	if card["type"] != "recommendation" {
+		t.Fatalf("card type = %v, want recommendation (body: %s)", card["type"], r.Raw)
 	}
 	list := e.call(user, http.MethodGet, "/api/v1/transactions?limit=10", nil, "")
 	if rows, _ := dataOf(list)["items"].([]any); len(rows) != 0 {

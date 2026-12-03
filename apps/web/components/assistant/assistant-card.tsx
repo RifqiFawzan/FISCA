@@ -34,6 +34,7 @@ export function AssistantCardView({
 }) {
   const approve = useAction();
   const remove = useAction();
+  const correct = useAction();
   const [payingId, setPayingId] = useState<string | null>(null);
   const [paidIds, setPaidIds] = useState<Record<string, string>>({});
   const [payError, setPayError] = useState<string | null>(null);
@@ -81,6 +82,20 @@ export function AssistantCardView({
     await remove.run(
       () => api.transactions.void(card.transaction!.id, "Dihapus lewat asisten"),
       "Transaksi dibatalkan.",
+    );
+  }
+
+  // Koreksi juga menunggu tombol ini: backend hanya menyiapkan kartu, jadi
+  // baris baru berubah setelah PATCH dengan versi yang terlihat di kartu.
+  async function applyCorrection() {
+    if (!card.transaction || !card.proposed) return;
+    await correct.run(
+      () =>
+        api.transactions.update(card.transaction!.id, {
+          version: card.transaction!.version,
+          ...card.proposed,
+        }),
+      "Transaksi dikoreksi.",
     );
   }
 
@@ -513,6 +528,24 @@ export function AssistantCardView({
               onClick={removeTransaction}
             >
               Hapus transaksi
+            </Button>
+          </div>
+        ) : null}
+
+        {/* Konfirmasi koreksi: nominal/deskripsi baru baru dikirim setelah
+            tombol ini ditekan, memakai versi transaksi yang tampil di kartu. */}
+        {card.type === "correction_confirmation" && card.transaction && card.proposed ? (
+          <div className="space-y-2">
+            {correct.error ? <Alert tone="error">{correct.error}</Alert> : null}
+            {correct.success ? <Alert tone="success">{correct.success}</Alert> : null}
+            <Button
+              size="sm"
+              icon={<Check className="size-3.5" aria-hidden />}
+              loading={correct.pending}
+              disabled={Boolean(correct.success)}
+              onClick={applyCorrection}
+            >
+              Terapkan koreksi
             </Button>
           </div>
         ) : null}

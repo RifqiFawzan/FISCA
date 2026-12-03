@@ -58,6 +58,17 @@ type Card struct {
 
 	DraftID   string          `json:"draftId,omitempty"`
 	DraftData json.RawMessage `json:"draft,omitempty"`
+
+	// Proposed carries the edit a confirmation card would apply, so the client
+	// sends exactly what the user saw instead of re-parsing the sentence.
+	Proposed *TransactionPatchDTO `json:"proposed,omitempty"`
+}
+
+// TransactionPatchDTO is the subset of Transaction that a confirmation card can
+// change. Fields are pointers so "not changed" and "set to empty" stay distinct.
+type TransactionPatchDTO struct {
+	Amount      *int64  `json:"amount,omitempty"`
+	Description *string `json:"description,omitempty"`
 }
 
 // AssistantResponse is what the UI renders.
@@ -127,6 +138,11 @@ func (s *Service) HandleMessage(ctx context.Context, q *generated.Queries, userI
 	}
 
 	corr := detectCorrection(text)
+	// A correction only counts once its target exists; otherwise the sentence
+	// is a new transaction ("ganti oli motor ke bengkel 150rb"), not an edit.
+	if corr.match && !s.correctionTargetFound(ctx, readQ, userID, corr) {
+		corr.match = false
+	}
 	var (
 		intent ai.Intent
 		trace  []string
@@ -165,7 +181,7 @@ func (s *Service) HandleMessage(ctx context.Context, q *generated.Queries, userI
 			err   error
 		)
 		if corr.match {
-			reply, card, err = s.applyCorrection(ctx, txQ, userID, corr, wc)
+			reply, card, err = s.applyCorrection(ctx, txQ, userID, corr)
 		} else if draftReply, draftCard, handled, draftErr := s.tryResolveDraft(ctx, txQ, userID, conversation.ID, text, in.Source, wc); handled {
 			reply, card, err = draftReply, draftCard, draftErr
 			if err == nil {
@@ -267,21 +283,21 @@ func (s *Service) ensureConversation(ctx context.Context, q *generated.Queries, 
 // menggagalkan pesan dan konteks dikosongkan sesuai Ai_intent.md §11.
 func (s *Service) financialContext(ctx context.Context, q *generated.Queries, userID uuid.UUID) string {
 	var (
-		dash       DashboardDTO
-		dashOK     bool
-		todayPer   PeriodDTO
-		todaySum   SummaryDTO
-		todayOK    bool
-		comp       SpendingComparisonDTO
-		compOK     bool
-		unusual    UnusualSpendingDTO
-		unusualOK  bool
-		invs       []InvoiceDTO
-		invsOK     bool
-		fc         CashFlowForecastDTO
-		fcOK       bool
-		goals      []SavingsGoalDTO
-		goalsOK    bool
+		dash      DashboardDTO
+		dashOK    bool
+		todayPer  PeriodDTO
+		todaySum  SummaryDTO
+		todayOK   bool
+		comp      SpendingComparisonDTO
+		compOK    bool
+		unusual   UnusualSpendingDTO
+		unusualOK bool
+		invs      []InvoiceDTO
+		invsOK    bool
+		fc        CashFlowForecastDTO
+		fcOK      bool
+		goals     []SavingsGoalDTO
+		goalsOK   bool
 	)
 
 	_ = s.runParallel(ctx, q,
@@ -513,9 +529,6 @@ func (s *Service) interpret(ctx context.Context, q *generated.Queries, userID uu
 	})
 	if err == nil {
 		trace = append(trace, "ai")
-		if intent.Confidence <= 0 {
-			intent.Confidence = 0.6
-		}
 		return intent, trace
 	}
 	trace = append(trace, "ai_fallback")
@@ -1081,6 +1094,17 @@ func (s *Service) handleBudgetStatus(ctx context.Context, q *generated.Queries, 
 }
 
 func (s *Service) handleCreate(ctx context.Context, q *generated.Queries, userID uuid.UUID, conversationID pgtype.UUID, text string, intent ai.Intent, source string, wc WriteContext) (string, Card, error) {
+	// Deterministic guard: a question or hypothetical never writes money, even
+	// when the model misclassifies it as create_transaction (PRD §22.3).
+	if isSpeculativeQuestion(strings.ToLower(text)) {
+		return "Sepertinya kamu bertanya tentang kemungkinan, bukan mencatat transaksi. Kalau mau mencatat, tuliskan perintahnya, misalnya: catat makan siang 25rb.",
+			Card{
+				Type:  "recommendation",
+				Title: "Perlu konfirmasi",
+				Body:  "Pertanyaan atau pengandaian tidak langsung dicatat sebagai transaksi.",
+			}, nil
+	}
+
 	categories, err := s.ListCategories(ctx, q, userID, "")
 	if err != nil {
 		return "", Card{}, err
@@ -1110,21 +1134,13 @@ func (s *Service) handleCreate(ctx context.Context, q *generated.Queries, userID
 		}
 		return s.createMultiple(ctx, q, userID, segments, categories, wc)
 	}
-	if input.Amount <= 0 {
-		// Last resort: read an amount straight from the message.
-		if amount, ok := parseAmountFromText(text); ok {
-			input.Amount = amount
-		}
+	amount, askAmount := resolveCreateAmount(input.Amount, text)
+	if askAmount {
+		input.Amount = 0 // the draft must wait for the user to settle the conflict
+		return s.clarify(ctx, q, userID, conversationID, input, []string{"amount"},
+			"Aku menemukan nominal yang berbeda antara angka di pesan dan hasil analisis. Sebutkan nominal yang benar, misalnya: 18rb.")
 	}
-	// Reconcile with the raw text whenever it states explicit money: a
-	// multi-item sentence that did not split ("makan nasgor15rb minum6rb")
-	// used to keep only the model's first amount and silently dropped the
-	// rest. The message text, not the model, is the source of truth for
-	// money (plan.md: only deterministic code writes rows); the model's
-	// amount stays as the fallback when the text states no parseable sum.
-	if amount, ok := parseAmountFromText(text); ok && amount > input.Amount {
-		input.Amount = amount
-	}
+	input.Amount = amount
 	// Day references ("kemarin", "tgl 15") set occurredAt in the user's zone
 	// and never leak into the description.
 	loc := s.location(ctx, q, userID)
@@ -1205,6 +1221,13 @@ func (s *Service) handleCreate(ctx context.Context, q *generated.Queries, userID
 				[]string{"fromAccountId", "toAccountId"},
 				"Sebutkan akun asal dan tujuan, misalnya: pindah 300rb dari BCA ke Cash.")
 		}
+	}
+
+	// Confidence gate: an unsure model asks instead of writing. The parsed
+	// input parks in a draft until the user replies to confirm.
+	if needsCreateConfirmation(intent.Confidence) {
+		return s.clarify(ctx, q, userID, conversationID, input, nil,
+			fmt.Sprintf("Aku belum yakin dengan maksudmu. Catat %s sebesar Rp%s? Balas \"ya\" untuk menyimpan.", input.Description, formatRupiahPlain(input.Amount)))
 	}
 
 	tx, warnings, err := s.CreateTransaction(ctx, q, userID, input, wc)
@@ -1820,9 +1843,53 @@ func (s *Service) DeleteConversation(ctx context.Context, q *generated.Queries, 
 // deterministic Indonesian intent extraction (fallback + guards)
 // ---------------------------------------------------------------------------
 
+// createConfidenceThreshold is the bar under which a create_transaction intent
+// asks for confirmation instead of writing a row. Money writes are sensitive,
+// so the model must be more likely right than wrong before it is trusted.
+const createConfidenceThreshold = 0.6
+
+// needsCreateConfirmation reports whether a create_transaction intent should
+// wait for the user instead of writing immediately.
+func needsCreateConfirmation(confidence float64) bool {
+	return confidence < createConfidenceThreshold
+}
+
+// speculativeMarkers flag a sentence as a question or hypothetical, which must
+// never be recorded as a transaction (PRD §22.3).
+var speculativeMarkers = []string{"kalau", "kalo", "apakah", "gimana", "bagaimana", "?"}
+
+// isSpeculativeQuestion reports whether the text reads as a question or
+// hypothetical, so it can be kept out of the create_transaction path even when
+// the model misclassifies it. "boros" marks a value judgement question.
+func isSpeculativeQuestion(lower string) bool {
+	if containsAny(lower, speculativeMarkers...) {
+		return true
+	}
+	return strings.Contains(lower, "boros")
+}
+
+// resolveCreateAmount settles the amount for a create_transaction. The model's
+// amount is authoritative once it names one; the raw text only fills the gap
+// when the model returned 0. A sentence with exactly one explicit figure that
+// contradicts the model asks the user instead of guessing (PRD §7.4).
+func resolveCreateAmount(aiAmount int64, text string) (int64, bool) {
+	if aiAmount > 0 {
+		if single, ok := singleAmountFromText(text); ok && single != aiAmount {
+			return aiAmount, true
+		}
+		return aiAmount, false
+	}
+	if amount, ok := parseAmountFromText(text); ok {
+		return amount, false
+	}
+	return 0, false
+}
+
 func heuristicIntent(text string, now time.Time) ai.Intent {
 	lower := strings.ToLower(text)
-	intent := ai.Intent{Kind: "unknown", Confidence: 0.55}
+	// 0.8 sits above createConfidenceThreshold: the heuristic fires only on
+	// explicit verbs, so a clear command still records without a confirmation.
+	intent := ai.Intent{Kind: "unknown", Confidence: 0.8}
 	words := wordSet(lower)
 
 	// Aksi atas data diprioritaskan agar tidak tertelan kata kerja lain:
@@ -1857,6 +1924,11 @@ func heuristicIntent(text string, now time.Time) ai.Intent {
 				intent.Kind = "create_transaction"
 				break
 			}
+		}
+		// A question or hypothetical ("kalau beli hp 5jt bulan depan gimana?")
+		// is advice, never a recorded transaction (PRD §22.3).
+		if intent.Kind == "create_transaction" && isSpeculativeQuestion(lower) {
+			intent.Kind = "unknown"
 		}
 
 		switch {

@@ -2173,6 +2173,7 @@ components:
         - recommendation
         - account_balance
         - delete_confirmation
+        - correction_confirmation
         - error
 
     AssistantRequest:
@@ -2226,6 +2227,15 @@ components:
           items: {type: string}
         draftId: {type: string, format: uuid}
         draft: {$ref: '#/components/schemas/TransactionDraft'}
+        proposed: {$ref: '#/components/schemas/TransactionPatch'}
+      additionalProperties: false
+
+    TransactionPatch:
+      type: object
+      description: Perubahan yang akan diterapkan kartu konfirmasi koreksi
+      properties:
+        amount: {type: integer, format: int64}
+        description: {type: string}
       additionalProperties: false
 
     AssistantReply:

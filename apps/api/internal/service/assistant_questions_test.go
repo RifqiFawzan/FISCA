@@ -189,3 +189,86 @@ func TestScoreDeleteCandidates(t *testing.T) {
 	}
 }
 
+// A question or hypothetical must never be classified as a transaction, even on
+// the offline fallback path (PRD §22.3).
+func TestHeuristicIntentRejectsSpeculativeQuestions(t *testing.T) {
+	loc, err := time.LoadLocation("Asia/Jakarta")
+	if err != nil {
+		t.Fatalf("load location: %v", err)
+	}
+	now := time.Date(2026, time.December, 1, 9, 53, 0, 0, loc)
+
+	for _, input := range []string{
+		"kalau beli hp 5jt bulan depan gimana?",
+		"apakah makan 4 kali dengan total 80 ribu boros?",
+		"kalau nabung 1jt bulan depan gimana?",
+	} {
+		got := heuristicIntent(input, now)
+		if got.Kind == "create_transaction" {
+			t.Errorf("heuristicIntent(%q).Kind = create_transaction, want not create", input)
+		}
+	}
+}
+
+func TestIsSpeculativeQuestion(t *testing.T) {
+	cases := []struct {
+		text string
+		want bool
+	}{
+		{"kalau beli hp 5jt bulan depan gimana?", true},
+		{"apakah makan 80rb boros?", true},
+		{"beli hp 5jt bulan depan", false},
+		{"catat makan siang 25rb", false},
+	}
+	for _, tc := range cases {
+		if got := isSpeculativeQuestion(strings.ToLower(tc.text)); got != tc.want {
+			t.Errorf("isSpeculativeQuestion(%q) = %v, want %v", tc.text, got, tc.want)
+		}
+	}
+}
+
+// The model's amount wins once it names one; the raw text only fills the gap
+// when the model returned 0.
+func TestResolveCreateAmount(t *testing.T) {
+	cases := []struct {
+		name     string
+		aiAmount int64
+		text     string
+		want     int64
+		ask      bool
+	}{
+		{name: "context amount ignored", aiAmount: 18000, text: "beli kopi 18rb, sisa uang 200rb", want: 18000},
+		{name: "tax deduction ignored", aiAmount: 5000000, text: "gaji 5jt masuk, potong pajak 250rb", want: 5000000},
+		{name: "change ignored", aiAmount: 25000, text: "makan 25rb kembalian 5rb", want: 25000},
+		{name: "text fills when model has none", aiAmount: 0, text: "beli kopi 18rb", want: 18000},
+		{name: "single conflicting figure asks", aiAmount: 15000, text: "beli kopi 18rb", want: 15000, ask: true},
+		{name: "model amount kept when no figure", aiAmount: 18000, text: "beli kopi", want: 18000},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ask := resolveCreateAmount(tc.aiAmount, tc.text)
+			if got != tc.want || ask != tc.ask {
+				t.Errorf("resolveCreateAmount(%d, %q) = (%d, %v), want (%d, %v)", tc.aiAmount, tc.text, got, ask, tc.want, tc.ask)
+			}
+		})
+	}
+}
+
+// Confidence below the threshold must ask, not write.
+func TestNeedsCreateConfirmation(t *testing.T) {
+	if !needsCreateConfirmation(0.0) {
+		t.Error("0.0 confidence must require confirmation")
+	}
+	if !needsCreateConfirmation(0.3) {
+		t.Error("0.3 confidence must require confirmation")
+	}
+	if needsCreateConfirmation(0.8) {
+		t.Error("0.8 confidence must not require confirmation")
+	}
+	// The heuristic runs deterministic keyword matching and must stay above the
+	// threshold so clear commands still record without a confirmation round-trip.
+	intent := heuristicIntent("catat makan siang 25rb", time.Now())
+	if needsCreateConfirmation(intent.Confidence) {
+		t.Errorf("heuristic confidence %v unexpectedly below threshold", intent.Confidence)
+	}
+}
