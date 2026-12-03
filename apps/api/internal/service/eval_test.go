@@ -13,14 +13,14 @@ import (
 
 // Eval set: docs/eval/ai-cases.jsonl (plan.md §12.4, PRD §22.3).
 //
-// The runner exercises only the deterministic local pipeline — correction
-// detection, the heuristic intent parser, multi-transaction splitting, date and
-// period parsing — so it needs no model key and no database. When
-// OPENAI_API_KEY is set, this suite still measures the fallback path only.
+// The deterministic runner exercises correction detection, the heuristic
+// intent parser, multi-transaction splitting, and date and period parsing. It
+// needs no model key or database; the separately gated live model eval is in
+// eval_live_test.go.
 const evalCasesPath = "../../../../docs/eval/ai-cases.jsonl"
 
 // minEvalAccuracy is the initial go/no-go threshold for the deterministic
-// parser (see docs/eval/hasil.md).
+// parser and the default live model eval threshold (see docs/eval/hasil.md).
 const minEvalAccuracy = 0.95
 
 type evalCase struct {
@@ -33,13 +33,14 @@ type evalCase struct {
 
 // expectation only holds the fields a case asserts; absent fields are ignored.
 type expectation struct {
-	Kind       *string `json:"kind"`
-	Type       *string `json:"type"`
-	Amount     *int64  `json:"amount"`
-	Count      *int    `json:"count"`
-	OccurredAt *string `json:"occurredAt"`
-	Period     *string `json:"period"`
-	Clarify    *bool   `json:"clarify"`
+	Kind        *string `json:"kind"`
+	Type        *string `json:"type"`
+	Amount      *int64  `json:"amount"`
+	Description *string `json:"description"`
+	Count       *int    `json:"count"`
+	OccurredAt  *string `json:"occurredAt"`
+	Period      *string `json:"period"`
+	Clarify     *bool   `json:"clarify"`
 }
 
 type actualResult struct {

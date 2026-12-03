@@ -120,6 +120,52 @@ func TestMatchCategoryID(t *testing.T) {
 	}
 }
 
+func TestCategoryNameNormalization(t *testing.T) {
+	category := CategoryDTO{ID: "food", Name: "Makanan & Minuman", Kind: "expense"}
+	if got, want := normalizeCategoryName(category.Name), "makanan dan minuman"; got != want {
+		t.Errorf("normalizeCategoryName(%q) = %q, want %q", category.Name, got, want)
+	}
+	if normalizeCategoryName("Makanan") == normalizeCategoryName(category.Name) {
+		t.Fatal("short and full category names must not normalize to the same value")
+	}
+	if _, matched, _ := matchCategoryByNormalizedName([]CategoryDTO{category}, "expense", "Makanan"); matched {
+		t.Fatal("short category name must not match by normalization alone")
+	}
+	if got := matchCategoryID([]CategoryDTO{category}, "expense", "makanan dan minuman"); got != category.ID {
+		t.Errorf("matchCategoryID = %q, want %q", got, category.ID)
+	}
+	if got, ok := matchBudgetProposalCategory([]CategoryDTO{category}, "Makanan dan Minuman"); !ok || got.ID != category.ID {
+		t.Errorf("matchBudgetProposalCategory = (%+v, %v), want category %q", got, ok, category.ID)
+	}
+	segments := parseAIMultiSegments([]ai.Item{
+		{Type: "expense", Amount: 18_000, Description: "Kopi", CategoryName: "Makanan dan Minuman"},
+		{Type: "expense", Amount: 20_000, Description: "Roti"},
+	}, []CategoryDTO{category}, "chat")
+	if len(segments) != 2 || segments[0].input.CategoryID == nil || *segments[0].input.CategoryID != category.ID {
+		t.Errorf("normalized AI category match = %+v, want category %q", segments, category.ID)
+	}
+}
+
+func TestNormalizedCategoryAmbiguityIsNotGuessed(t *testing.T) {
+	categories := []CategoryDTO{
+		{ID: "food-1", Name: "Makanan & Minuman", Kind: "expense"},
+		{ID: "food-2", Name: "Makanan dan Minuman", Kind: "expense"},
+	}
+	if got := matchCategoryID(categories, "expense", "makanan dan minuman 18rb"); got != "" {
+		t.Errorf("ambiguous matchCategoryID = %q, want empty", got)
+	}
+	if _, ok := matchBudgetProposalCategory(categories, "Makanan & Minuman"); ok {
+		t.Error("ambiguous budget category should not match")
+	}
+	segments := parseAIMultiSegments([]ai.Item{
+		{Type: "expense", Amount: 18_000, Description: "Kopi", CategoryName: "Makanan dan Minuman"},
+		{Type: "expense", Amount: 20_000, Description: "Roti"},
+	}, categories, "chat")
+	if len(segments) != 2 || segments[0].input.CategoryID != nil {
+		t.Errorf("ambiguous AI category should remain unset: %+v", segments)
+	}
+}
+
 func TestParseAIMultiSegmentsKeepsPerItemTypeAmountAndCategory(t *testing.T) {
 	categories := []CategoryDTO{
 		{ID: "food", Name: "Makanan", Kind: "expense"},
@@ -163,5 +209,15 @@ func TestParseAIMultiSegmentsLeavesUnmatchedCategoryEmptyAndRejectsBareVerb(t *t
 	}, categories, "chat")
 	if bare != nil {
 		t.Fatalf("bare verbs should not produce transactions: %+v", bare)
+	}
+}
+
+func TestParseAIMultiSegmentsRejectsInvoiceTypes(t *testing.T) {
+	segments := parseAIMultiSegments([]ai.Item{
+		{Type: "expense", Amount: 20_000, Description: "Kopi"},
+		{Type: "payable", Amount: 50_000, Description: "Tagihan listrik"},
+	}, nil, "chat")
+	if segments != nil {
+		t.Fatalf("invoice types must not become transaction segments: %+v", segments)
 	}
 }

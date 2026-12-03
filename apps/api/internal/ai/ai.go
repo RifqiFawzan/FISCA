@@ -269,6 +269,7 @@ func (c *Client) ExtractIntent(ctx context.Context, text string, cctx Context) (
 
 Klasifikasi pesan (kind):
 - create_transaction = pengguna MELAPORKAN transaksi aktual ("tadi saya makan siang 25 ribu").
+- Untuk kind create_transaction, "type" hanya boleh "income" atau "expense"; "transfer" hanya untuk satu transaksi dengan akun asal dan tujuan. "payable" dan "receivable" hanya boleh dipakai untuk kind unpaid_invoices.
 - spending_summary = "berapa/total/ringkasan" pemasukan atau pengeluaran, termasuk "analisis keuangan/pengeluaran/bulanku" dan permintaan data ringkas lain.
 - spending_comparison = pertanyaan "mengapa/kenapa pengeluaran naik/meningkat/turun/berubah" dibanding periode sebelumnya atau membandingkan pengeluaran antar periode.
 - Pertanyaan harian ("berapa pengeluaran hari ini") -> spending_summary dengan period "today"; JANGAN mengganti dengan 7d, 30d, atau bulan ini.
@@ -295,7 +296,7 @@ Format jawaban kind=consultation (saran/analisis):
 DILARANG create_transaction bila pengguna: bertanya tentang pengeluaran, menanyakan invoice yang belum dibayar, meminta pendapat atau analisis, membicarakan rencana pembelian, membuat pengandaian, atau menanyakan kewajaran suatu biaya.
 Contoh "Apakah makan 4 kali dengan total 80 ribu boros?" -> consultation, BUKAN pencatatan. Contoh "Tadi saya makan siang 25 ribu" -> create_transaction. Contoh "Invoice mana yang belum dibayar?" -> unpaid_invoices, BUKAN pencatatan.
 Bila informasi transaksi kurang (mis. tanpa nominal atau tanpa deskripsi), tetap kirim create_transaction dengan field yang kosong; aplikasi yang menanyakan kelanjutannya.
-Kalimat berisi beberapa transaksi ("gaji 5jt dan beli kopi 20rb") tetap kind "create_transaction". Isi "items" dengan minimal 2 item dan detail masing-masing: type sendiri ("income" atau "expense", bukan "transfer"), amount berupa nominal item itu, description menyebut objek transaksi (jangan hanya kata kerja), dan categoryName hanya kategori yang ada pada daftar pengguna atau "" bila tidak ada yang cocok. Jangan mengambil hanya item pertama. Field "amount" tetap berisi total semua nominal yang disebut. Untuk pesan dengan satu transaksi, isi "items" dengan [].
+Kalimat berisi beberapa transaksi ("gaji 5jt dan beli kopi 20rb") tetap kind "create_transaction". Isi "items" dengan minimal 2 item dan detail masing-masing: type sendiri ("income" atau "expense", bukan "transfer", "payable", atau "receivable"), amount berupa nominal item itu, description menyebut objek transaksi (jangan hanya kata kerja), dan categoryName hanya kategori yang ada pada daftar pengguna atau "" bila tidak ada yang cocok. Jangan mengambil hanya item pertama. Field "amount" tetap berisi total semua nominal yang disebut. Untuk pesan dengan satu transaksi, isi "items" dengan [].
 
 Aturan wajib:
 - Uang selalu integer rupiah: "25rb"=25000, "1,5jt"=1500000. Tanpa nominal -> amount 0. JANGAN PERNAH mengarang nominal, transaksi, atau angka.

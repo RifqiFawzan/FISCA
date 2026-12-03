@@ -72,6 +72,23 @@ func TestHeuristicIntentHandlesUserQuestions(t *testing.T) {
 	}
 }
 
+func TestNeedsFinancialContext(t *testing.T) {
+	tests := []struct {
+		text string
+		want bool
+	}{
+		{text: "catat kopi 18rb", want: false},
+		{text: "mengapa pengeluaran naik", want: true},
+		{text: "apakah kopi 18rb mahal", want: true},
+		{text: "catat kopi 18rb?", want: true},
+	}
+	for _, test := range tests {
+		if got := needsFinancialContext(test.text); got != test.want {
+			t.Errorf("needsFinancialContext(%q) = %v, want %v", test.text, got, test.want)
+		}
+	}
+}
+
 func TestCardStatsDigestExtractsStoredStatistics(t *testing.T) {
 	rawComp, _ := json.Marshal(Card{
 		Type:  "spending_comparison",

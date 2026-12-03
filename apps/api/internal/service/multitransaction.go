@@ -114,12 +114,9 @@ func parseAIMultiSegments(items []ai.Item, categories []CategoryDTO, source stri
 			Description: description,
 			Source:      source,
 		}
-		for _, category := range categories {
-			if category.Kind == kind && strings.EqualFold(category.Name, strings.TrimSpace(item.CategoryName)) {
-				id := category.ID
-				input.CategoryID = &id
-				break
-			}
+		if category, matched, ambiguous := matchCategoryByNormalizedName(categories, kind, item.CategoryName); matched && !ambiguous {
+			id := category.ID
+			input.CategoryID = &id
 		}
 		segments = append(segments, multiSegment{phrase: description, input: input, categoryFromAI: true})
 	}
@@ -223,13 +220,35 @@ func isBareMultiItemDescription(description string) bool {
 
 // matchCategoryID finds a category whose name appears in the phrase.
 func matchCategoryID(categories []CategoryDTO, kind, phrase string) string {
+	var exact CategoryDTO
+	normalizedPhrase := " " + normalizeCategoryName(phrase) + " "
+	for _, category := range categories {
+		if category.Kind != kind {
+			continue
+		}
+		normalizedName := normalizeCategoryName(category.Name)
+		if normalizedName != "" && strings.Contains(normalizedPhrase, " "+normalizedName+" ") {
+			if exact.ID != "" && exact.ID != category.ID {
+				return ""
+			}
+			exact = category
+		}
+	}
+	if exact.ID != "" {
+		return exact.ID
+	}
+
+	var matched CategoryDTO
 	for _, category := range categories {
 		if category.Kind != kind {
 			continue
 		}
 		if stringMatchesQuery(strings.ToLower(category.Name), strings.ToLower(phrase)) {
-			return category.ID
+			if matched.ID != "" && matched.ID != category.ID {
+				return ""
+			}
+			matched = category
 		}
 	}
-	return ""
+	return matched.ID
 }

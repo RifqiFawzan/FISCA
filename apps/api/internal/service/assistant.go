@@ -105,11 +105,12 @@ type DraftDTO struct {
 }
 
 var anyAmountRe = regexp.MustCompile(`(?i)(?:rp\.?\s*)?([0-9][0-9.,]*)\s*(rb|ribu|k|jt|juta)?`)
+var rupiahAnswerRe = regexp.MustCompile(`(?i)Rp\s*(-?[0-9]{1,3}(?:\.[0-9]{3})+)([,.][0-9]+)?`)
 
 // HandleMessage interprets a chat/voice message, performs the action, stores
-// both messages, and returns a card. Read-only context gathering and the AI
-// call run outside the database transaction so external latency never holds row
-// locks or pool connections.
+// both messages, and returns a card. Read-only context gathering and the initial
+// AI call run outside the write transaction. If a pending draft is unexpectedly
+// not handled inside that transaction, intent interpretation falls back there.
 func (s *Service) HandleMessage(ctx context.Context, q *generated.Queries, userID uuid.UUID, in AssistantRequest, wc WriteContext) (AssistantResponse, error) {
 	text := strings.TrimSpace(in.Text)
 	if text == "" {
@@ -144,13 +145,21 @@ func (s *Service) HandleMessage(ctx context.Context, q *generated.Queries, userI
 		corr.match = false
 	}
 	var (
-		intent ai.Intent
-		trace  []string
+		intent           ai.Intent
+		trace            []string
+		groundingContext string
 	)
+	draftPending := false
+	if !corr.match && convID.Valid && !draftStartsNewTopic(text) {
+		if draft, err := readQ.GetPendingDraft(ctx, pgUUIDValue(userID)); err == nil &&
+			(!draft.ConversationID.Valid || draft.ConversationID == convID) {
+			draftPending = true
+		}
+	}
 	if corr.match {
 		trace = []string{"correction"}
-	} else {
-		intent, trace = s.interpret(ctx, readQ, userID, convID, text)
+	} else if !draftPending {
+		intent, trace, groundingContext = s.interpretWithContextFallback(ctx, readQ, userID, convID, text)
 	}
 
 	var out AssistantResponse
@@ -182,13 +191,19 @@ func (s *Service) HandleMessage(ctx context.Context, q *generated.Queries, userI
 		)
 		if corr.match {
 			reply, card, err = s.applyCorrection(ctx, txQ, userID, corr)
-		} else if draftReply, draftCard, handled, draftErr := s.tryResolveDraft(ctx, txQ, userID, conversation.ID, text, in.Source, wc); handled {
-			reply, card, err = draftReply, draftCard, draftErr
-			if err == nil {
-				trace = append(trace, "draft_resolved")
-			}
 		} else {
-			reply, card, err = s.routeIntent(ctx, txQ, userID, conversation.ID, text, intent, in.Source, wc)
+			draftReply, draftCard, handled, draftErr := s.tryResolveDraft(ctx, txQ, userID, conversation.ID, text, in.Source, wc)
+			if handled {
+				reply, card, err = draftReply, draftCard, draftErr
+				if err == nil {
+					trace = append(trace, "draft_resolved")
+				}
+			} else {
+				if draftPending {
+					intent, trace, groundingContext = s.interpretWithContextFallback(ctx, txQ, userID, conversation.ID, text)
+				}
+				reply, card, err = s.routeIntent(ctx, txQ, userID, conversation.ID, text, intent, in.Source, wc, groundingContext)
+			}
 		}
 		if err != nil {
 			var domain *Error
@@ -476,10 +491,51 @@ func (s *Service) financialContext(ctx context.Context, q *generated.Queries, us
 	return b.String()
 }
 
-func (s *Service) interpret(ctx context.Context, q *generated.Queries, userID uuid.UUID, conversationID pgtype.UUID, text string) (ai.Intent, []string) {
+func (s *Service) interpretWithContextFallback(ctx context.Context, q *generated.Queries, userID uuid.UUID, conversationID pgtype.UUID, text string) (ai.Intent, []string, string) {
+	useFinancialContext := needsFinancialContext(text)
+	intent, trace, groundingContext := s.interpret(ctx, q, userID, conversationID, text, useFinancialContext)
+	if !useFinancialContext && intentNeedsFinancialContext(intent.Kind) {
+		retryIntent, retryTrace, retryGrounding := s.interpret(ctx, q, userID, conversationID, text, true)
+		trace = append(trace, retryTrace...)
+		return retryIntent, trace, retryGrounding
+	}
+	return intent, trace, groundingContext
+}
+
+func needsFinancialContext(text string) bool {
+	if heuristicIntent(text, time.Now()).Kind != "create_transaction" {
+		return true
+	}
+	lower := strings.ToLower(text)
+	if strings.Contains(lower, "?") {
+		return true
+	}
+	for _, word := range strings.FieldsFunc(lower, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	}) {
+		switch word {
+		case "apakah", "gimana", "bagaimana", "kenapa", "mengapa", "berapa":
+			return true
+		}
+	}
+	return false
+}
+
+func intentNeedsFinancialContext(kind string) bool {
+	switch kind {
+	case "consultation", "spending_summary", "spending_comparison", "budget_status",
+		"largest_transactions", "unusual_spending", "unpaid_invoices", "cash_flow_forecast",
+		"balance", "delete_transaction":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Service) interpret(ctx context.Context, q *generated.Queries, userID uuid.UUID, conversationID pgtype.UUID, text string, includeFinancialContext bool) (ai.Intent, []string, string) {
 	trace := []string{"intent"}
 	if s.AI == nil || !s.AI.Available() {
-		return heuristicIntent(text, s.Now()), trace
+		return heuristicIntent(text, s.Now()), trace, ""
 	}
 
 	var (
@@ -498,7 +554,9 @@ func (s *Service) interpret(ctx context.Context, q *generated.Queries, userID uu
 			return nil
 		},
 		func(gctx context.Context) error {
-			financialContext = s.financialContext(gctx, q, userID)
+			if includeFinancialContext {
+				financialContext = s.financialContext(gctx, q, userID)
+			}
 			return nil
 		},
 		func(gctx context.Context) error {
@@ -529,17 +587,33 @@ func (s *Service) interpret(ctx context.Context, q *generated.Queries, userID uu
 	})
 	if err == nil {
 		trace = append(trace, "ai")
-		return intent, trace
+		return intent, trace, consultationGroundingContext(financialContext, history)
 	}
 	trace = append(trace, "ai_fallback")
-	return heuristicIntent(text, s.Now()), trace
+	return heuristicIntent(text, s.Now()), trace, ""
+}
+
+func consultationGroundingContext(financial string, history []ai.HistoryEntry) string {
+	parts := []string{financial}
+	for _, entry := range history {
+		stats := strings.TrimSpace(entry.Stats)
+		if stats == "" {
+			continue
+		}
+		if runes := []rune(stats); len(runes) > 500 {
+			stats = string(runes[:500]) + " ..."
+		}
+		parts = append(parts, stats)
+	}
+	return strings.Join(parts, "\n")
 }
 
 // threadHistory is the context memory of one thread: the last few persisted
 // messages so the model can resolve references like "yang tadi". HandleMessage
-// sudah menyisipkan pesan berjalan sebelum interpret, jadi baris terakhir yang
-// isinya sama dengan pesan ini dibuang. Gagal query -> riwayat dikosongkan,
-// pesan tetap diproses. Angka tidak pernah diambil dari riwayat.
+// normally interprets before persisting the current message, but a draft
+// fallback can interpret after it was appended; a matching final row is dropped.
+// Gagal query -> riwayat dikosongkan, pesan tetap diproses. Angka tidak pernah
+// diambil dari riwayat.
 func (s *Service) threadHistory(ctx context.Context, q *generated.Queries, userID uuid.UUID, conversationID pgtype.UUID, current string) []ai.HistoryEntry {
 	rows, err := q.ListAssistantMessages(ctx, generated.ListAssistantMessagesParams{
 		ConversationID: conversationID,
@@ -582,6 +656,7 @@ func (s *Service) routeIntent(
 	intent ai.Intent,
 	source string,
 	wc WriteContext,
+	groundingContext string,
 ) (string, Card, error) {
 	periodRaw := intent.Period
 	if periodRaw == "" {
@@ -662,6 +737,14 @@ func (s *Service) routeIntent(
 		// Jawaban grounding-nya dibangun model dari konteks finansial backend;
 		// kosong berarti model tidak yakin — jatuh ke jawaban kapabilitas.
 		if answer := strings.TrimSpace(intent.Answer); answer != "" {
+			if hasUngroundedRupiah(answer, groundingContext) {
+				reply := "Aku tidak bisa memastikan angka itu dari data backend. Coba minta ringkasan periode tertentu."
+				return reply, Card{
+					Type:  "recommendation",
+					Title: "Angka belum terverifikasi",
+					Body:  reply,
+				}, nil
+			}
 			// Simpan snapshot ringkasan ke kartu internal sebagai konteks statistik.
 			if intent.WithCard {
 				if dashboard, err := s.Dashboard(ctx, readQ, userID, periodRaw); err == nil {
@@ -1105,11 +1188,6 @@ func (s *Service) handleCreate(ctx context.Context, q *generated.Queries, userID
 			}, nil
 	}
 
-	categories, err := s.ListCategories(ctx, q, userID, "")
-	if err != nil {
-		return "", Card{}, err
-	}
-
 	input := CreateTransactionInput{
 		Type:        strings.TrimSpace(intent.Type),
 		Amount:      intent.Amount,
@@ -1122,18 +1200,31 @@ func (s *Service) handleCreate(ctx context.Context, q *generated.Queries, userID
 	if input.Type == "" {
 		input.Type = "expense"
 	}
+	if input.Type != "income" && input.Type != "expense" && input.Type != "transfer" {
+		return unsupportedTransactionTypeClarification()
+	}
 
 	if len(intent.Items) >= 2 {
+		if input.Type == "transfer" {
+			return "Transfer hanya bisa dicatat sebagai satu transaksi dengan akun asal dan tujuan. Pisahkan transaksi lain ke pesan berbeda.",
+				Card{Type: "clarification", Title: "Transfer harus satu transaksi", MissingFields: []string{"type"}, NeedsReply: true}, nil
+		}
 		for _, item := range intent.Items {
-			if !isBareMultiItemDescription(item.Description) {
-				continue
-			}
 			itemType := strings.ToLower(strings.TrimSpace(item.Type))
-			if itemType != "income" && itemType != "expense" {
+			if itemType == "" {
 				itemType = input.Type
 			}
 			if itemType != "income" && itemType != "expense" {
-				itemType = "expense"
+				return unsupportedTransactionTypeClarification()
+			}
+		}
+		for _, item := range intent.Items {
+			itemType := strings.ToLower(strings.TrimSpace(item.Type))
+			if itemType == "" {
+				itemType = input.Type
+			}
+			if !isBareMultiItemDescription(item.Description) {
+				continue
 			}
 			itemInput := CreateTransactionInput{
 				Type:        itemType,
@@ -1148,6 +1239,14 @@ func (s *Service) handleCreate(ctx context.Context, q *generated.Queries, userID
 			return s.clarify(ctx, q, userID, conversationID, itemInput, missing,
 				"Sebutkan objek transaksi yang dimaksud, misalnya: bayar listrik 50rb.")
 		}
+	}
+
+	categories, err := s.ListCategories(ctx, q, userID, "")
+	if err != nil {
+		return "", Card{}, err
+	}
+
+	if len(intent.Items) >= 2 {
 		if segments := s.buildMultiInputsFromAI(ctx, q, userID, intent.Items, categories, input.Source); segments != nil {
 			if date := parseRelativeDate(text, s.Now(), s.location(ctx, q, userID)); date != nil {
 				for i := range segments {
@@ -1202,13 +1301,17 @@ func (s *Service) handleCreate(ctx context.Context, q *generated.Queries, userID
 
 	// Category: prefer the mapped name, then a deterministic name match.
 	var categoryID *string
+	if intent.CategoryName != "" {
+		if category, matched, ambiguous := matchCategoryByNormalizedName(categories, input.Type, intent.CategoryName); matched && !ambiguous {
+			id := category.ID
+			categoryID = &id
+		}
+	}
 	for _, category := range categories {
 		if category.Kind != input.Type {
 			continue
 		}
-		if intent.CategoryName != "" && strings.EqualFold(category.Name, intent.CategoryName) {
-			id := category.ID
-			categoryID = &id
+		if categoryID != nil {
 			break
 		}
 		if categoryID == nil && stringMatchesQuery(strings.ToLower(category.Name), strings.ToLower(text)) {
@@ -1289,6 +1392,17 @@ func (s *Service) handleCreate(ctx context.Context, q *generated.Queries, userID
 	}, nil
 }
 
+func unsupportedTransactionTypeClarification() (string, Card, error) {
+	reply := "Tipe transaksi yang didukung adalah pemasukan, pengeluaran, atau transfer. Payable dan receivable hanya untuk invoice. Sebutkan tipe transaksi yang dimaksud."
+	return reply, Card{
+		Type:          "clarification",
+		Title:         "Tipe transaksi belum didukung",
+		Body:          reply,
+		MissingFields: []string{"type"},
+		NeedsReply:    true,
+	}, nil
+}
+
 func (s *Service) handleBudgetProposal(ctx context.Context, q *generated.Queries, userID uuid.UUID, text string, intent ai.Intent, periodRaw string, wc WriteContext) (string, Card, error) {
 	r, err := s.resolvePeriod(ctx, q, userID, periodRaw)
 	if err != nil {
@@ -1316,9 +1430,57 @@ func (s *Service) handleBudgetProposal(ctx context.Context, q *generated.Queries
 			Card{Type: "clarification", Title: "Nominal budget belum jelas", MissingFields: []string{"overallLimit"}, NeedsReply: true}, nil
 	}
 
+	changes := BudgetChanges{OverallLimit: &amount}
+	categories, err := s.ListCategories(ctx, q, userID, "expense")
+	if err != nil {
+		return "", Card{}, err
+	}
+	category, requestedName, categoryMentioned, categoryFound := selectBudgetProposalCategory(categories, intent.CategoryName, text)
+	if categoryMentioned {
+		if !categoryFound {
+			reply := fmt.Sprintf("Aku tidak menemukan kategori pengeluaran %q di daftar kategorimu. Sebutkan nama kategori yang tersedia.", requestedName)
+			return reply, Card{
+				Type:          "clarification",
+				Title:         "Kategori budget belum jelas",
+				Body:          reply,
+				MissingFields: []string{"category"},
+				NeedsReply:    true,
+			}, nil
+		}
+
+		allocations := make([]AllocationInput, 0, len(budget.Categories)+1)
+		var allocated int64
+		updated := false
+		for _, existing := range budget.Categories {
+			limit := existing.Limit
+			if existing.CategoryID == category.ID {
+				limit = amount
+				updated = true
+			}
+			allocations = append(allocations, AllocationInput{CategoryID: existing.CategoryID, LimitAmount: limit})
+			allocated += limit
+		}
+		if !updated {
+			allocations = append(allocations, AllocationInput{CategoryID: category.ID, LimitAmount: amount})
+			allocated += amount
+		}
+		if allocated > budget.OverallLimit {
+			reply := fmt.Sprintf("Total alokasi kategori akan menjadi Rp%s, melebihi batas total budget Rp%s. Sebutkan nominal kategori yang sesuai dengan batas total tersebut.",
+				formatRupiahPlain(allocated), formatRupiahPlain(budget.OverallLimit))
+			return reply, Card{
+				Type:          "clarification",
+				Title:         "Alokasi melebihi batas total",
+				Body:          reply,
+				MissingFields: []string{"amount"},
+				NeedsReply:    true,
+			}, nil
+		}
+		changes = BudgetChanges{Allocations: &allocations}
+	}
+
 	proposal, err := s.CreateProposal(ctx, q, userID, CreateProposalInput{
 		BudgetID:  budget.ID,
-		Changes:   BudgetChanges{OverallLimit: &amount},
+		Changes:   changes,
 		Rationale: strPtr("Diusulkan lewat asisten"),
 	}, wc)
 	if err != nil {
@@ -1326,6 +1488,99 @@ func (s *Service) handleBudgetProposal(ctx context.Context, q *generated.Queries
 	}
 	return "Aku sudah menyiapkan proposal budget. Perubahan baru berlaku setelah kamu setujui.",
 		Card{Type: "budget_proposal", Title: "Usulan budget baru", Body: "Setujui untuk menerapkan.", Proposal: &proposal}, nil
+}
+
+func selectBudgetProposalCategory(categories []CategoryDTO, categoryName, text string) (CategoryDTO, string, bool, bool) {
+	categoryName = strings.TrimSpace(categoryName)
+	textName := budgetCategoryNameFromText(text)
+
+	if categoryName != "" {
+		if category, ok := matchBudgetProposalCategory(categories, categoryName); ok {
+			return category, categoryName, true, true
+		}
+	}
+	if textName != "" {
+		if category, ok := matchBudgetProposalCategory(categories, textName); ok {
+			return category, textName, true, true
+		}
+		return CategoryDTO{}, textName, true, false
+	}
+	if categoryName != "" {
+		return CategoryDTO{}, categoryName, true, false
+	}
+	return CategoryDTO{}, "", false, false
+}
+
+func budgetCategoryNameFromText(text string) string {
+	words := strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	for i, word := range words {
+		if word != "budget" && word != "anggaran" {
+			continue
+		}
+		for j := i + 1; j < len(words); j++ {
+			candidate := words[j]
+			switch candidate {
+			case "untuk", "kategori", "bulanan":
+				continue
+			case "jadi", "menjadi", "sebesar", "total", "keseluruhan", "baru", "naik", "turun":
+				return ""
+			}
+			if len(candidate) == 0 || unicode.IsDigit([]rune(candidate)[0]) {
+				return ""
+			}
+			return candidate
+		}
+		return ""
+	}
+	return ""
+}
+
+func matchBudgetProposalCategory(categories []CategoryDTO, name string) (CategoryDTO, bool) {
+	if category, matched, ambiguous := matchCategoryByNormalizedName(categories, "expense", name); matched {
+		return category, true
+	} else if ambiguous {
+		return CategoryDTO{}, false
+	}
+	name = normalizeCategoryName(name)
+	if len([]rune(name)) < 4 {
+		return CategoryDTO{}, false
+	}
+	var matched CategoryDTO
+	for _, category := range categories {
+		if category.Kind != "expense" {
+			continue
+		}
+		for _, word := range strings.Fields(normalizeCategoryName(category.Name)) {
+			if strings.HasPrefix(word, name) || strings.HasPrefix(name, word) {
+				if matched.ID != "" && matched.ID != category.ID {
+					return CategoryDTO{}, false
+				}
+				matched = category
+			}
+		}
+	}
+	return matched, matched.ID != ""
+}
+
+func hasUngroundedRupiah(answer, groundingContext string) bool {
+	allowed := make(map[string]struct{})
+	for _, match := range rupiahAnswerRe.FindAllStringSubmatch(groundingContext, -1) {
+		if match[2] != "" {
+			continue
+		}
+		allowed[strings.ReplaceAll(match[1], ".", "")] = struct{}{}
+	}
+	for _, match := range rupiahAnswerRe.FindAllStringSubmatch(answer, -1) {
+		if match[2] != "" {
+			continue
+		}
+		if _, ok := allowed[strings.ReplaceAll(match[1], ".", "")]; !ok {
+			return true
+		}
+	}
+	return false
 }
 
 // handleBalance menampilkan saldo per akun dan totalnya. Angka datang dari
@@ -1565,22 +1820,11 @@ func (s *Service) tryResolveDraft(
 	source string,
 	wc WriteContext,
 ) (string, Card, bool, error) {
-	lower := strings.ToLower(text)
-	for _, marker := range []string{
-		"berapa", "cari", "riwayat", "budget", "anggaran", "ringkasan", "total",
-		"paling besar", "termahal", "terbesar", "tampilkan", "lihat daftar",
-		"mengapa", "kenapa", "naik", "meningkat", "invoice", "faktur", "tagihan",
-		"estimasi", "proyeksi", "prediksi", "cash flow", "arus kas", "mutasi",
-		"bulan depan",
-		// Pertanyaan/baru (cek saldo, hapus transaksi, cek transaksi) tidak
-		// boleh tertelan draft pencatatan yang masih menunggu.
-		"cek", "hapus", "saldo",
-	} {
-		if strings.Contains(lower, marker) {
-			return "", Card{}, false, nil
-		}
+	if draftStartsNewTopic(text) {
+		return "", Card{}, false, nil
 	}
 
+	lower := strings.ToLower(text)
 	draft, err := q.GetPendingDraft(ctx, pgUUIDValue(userID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", Card{}, false, nil
@@ -1716,6 +1960,25 @@ func (s *Service) tryResolveDraft(
 		Warnings:    warnings,
 		DraftID:     uuidString(draft.ID),
 	}, true, nil
+}
+
+func draftStartsNewTopic(text string) bool {
+	lower := strings.ToLower(text)
+	for _, marker := range []string{
+		"berapa", "cari", "riwayat", "budget", "anggaran", "ringkasan", "total",
+		"paling besar", "termahal", "terbesar", "tampilkan", "lihat daftar",
+		"mengapa", "kenapa", "naik", "meningkat", "invoice", "faktur", "tagihan",
+		"estimasi", "proyeksi", "prediksi", "cash flow", "arus kas", "mutasi",
+		"bulan depan",
+		// Pertanyaan/baru (cek saldo, hapus transaksi, cek transaksi) tidak
+		// boleh tertelan draft pencatatan yang masih menunggu.
+		"cek", "hapus", "saldo",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func containsField(fields []string, wanted string) bool {

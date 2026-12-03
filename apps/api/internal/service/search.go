@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 
@@ -250,16 +251,51 @@ func mergeTransactionsNewestFirst(a, b []TransactionDTO, limit int) []Transactio
 }
 
 func stringMatchesQuery(name, text string) bool {
-	normalized := strings.NewReplacer("&", " ", "  ", " ").Replace(name)
-	for _, token := range strings.Fields(normalized) {
+	normalizedName := normalizeCategoryName(name)
+	if normalizedName == "" {
+		return false
+	}
+	normalizedText := normalizeCategoryName(text)
+	for _, token := range strings.Fields(normalizedName) {
 		if len([]rune(token)) < 4 {
 			continue
 		}
-		if strings.Contains(text, token) {
+		if strings.Contains(normalizedText, token) {
 			return true
 		}
 	}
-	return strings.Contains(text, strings.ToLower(name))
+	return strings.Contains(normalizedText, normalizedName)
+}
+
+func normalizeCategoryName(name string) string {
+	name = strings.ReplaceAll(strings.ToLower(name), "&", " dan ")
+	var normalized strings.Builder
+	for _, r := range name {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			normalized.WriteRune(r)
+		} else {
+			normalized.WriteByte(' ')
+		}
+	}
+	return strings.Join(strings.Fields(normalized.String()), " ")
+}
+
+func matchCategoryByNormalizedName(categories []CategoryDTO, kind, name string) (CategoryDTO, bool, bool) {
+	normalizedName := normalizeCategoryName(name)
+	if normalizedName == "" {
+		return CategoryDTO{}, false, false
+	}
+	var matched CategoryDTO
+	for _, category := range categories {
+		if category.Kind != kind || normalizeCategoryName(category.Name) != normalizedName {
+			continue
+		}
+		if matched.ID != "" && matched.ID != category.ID {
+			return CategoryDTO{}, false, true
+		}
+		matched = category
+	}
+	return matched, matched.ID != "", false
 }
 
 // detectPeriodPhrase maps Indonesian time words to the API period vocabulary.
