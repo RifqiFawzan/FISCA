@@ -54,6 +54,7 @@ services:
       API_PORT: "8080"
       DATABASE_URL: postgres://${POSTGRES_USER:-fisca}:${POSTGRES_PASSWORD:-fisca}@db:5432/${POSTGRES_DB:-fisca}?sslmode=disable
       AUTH_MODE: ${AUTH_MODE:-dev}
+      ALLOW_SIGNUP: ${ALLOW_SIGNUP:-0}
       AUTH_JWKS_URL: ${AUTH_JWKS_URL:-}
       AUTH_ISSUER: ${AUTH_ISSUER:-}
       AUTH_AUDIENCE: ${AUTH_AUDIENCE:-}

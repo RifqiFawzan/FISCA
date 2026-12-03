@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/fisca-app/fisca/apps/api/internal/auth"
+	"github.com/fisca-app/fisca/apps/api/internal/config"
 )
 
 // Alur auth lokal (ISSUE-15). Berbeda dari test bisnis di integration_test.go
@@ -76,6 +77,22 @@ func TestRegisterIssuesWorkingSession(t *testing.T) {
 	}
 	if got := dataOf(me)["email"]; got != email {
 		t.Fatalf("/me email = %v, want %s", got, email)
+	}
+}
+
+func TestSignupDisabledKeepsLoginAvailable(t *testing.T) {
+	e := newEnvWithVerifier(t, config.AuthModeSession, auth.NewSessionVerifier, false)
+
+	register := e.call("", http.MethodPost, "/api/v1/auth/register",
+		map[string]string{"email": uniqueEmail(), "password": "kata-sandi-rahasia-123"}, "")
+	if register.Status != http.StatusNotFound {
+		t.Fatalf("register = %d, want 404 (%s)", register.Status, register.Raw)
+	}
+
+	login := e.call("", http.MethodPost, "/api/v1/auth/login",
+		map[string]string{"email": uniqueEmail(), "password": "kata-sandi-salah-123"}, "")
+	if login.Status != http.StatusUnauthorized {
+		t.Fatalf("login with invalid credentials = %d, want 401 (%s)", login.Status, login.Raw)
 	}
 }
 

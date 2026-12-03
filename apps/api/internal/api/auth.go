@@ -12,8 +12,10 @@ import (
 // RegisterPublic memasang rute yang harus jalan tanpa token: mustahil
 // meminta token untuk mendapatkan token. Ditaruh di grup terpisah dari v1
 // karena v1 memakai middleware.Auth pada seluruh anggotanya.
-func (h *Handler) RegisterPublic(g *gin.RouterGroup) {
-	g.POST("/register", h.register)
+func (h *Handler) RegisterPublic(g *gin.RouterGroup, allowSignup bool) {
+	if allowSignup {
+		g.POST("/register", h.register)
+	}
 	g.POST("/login", h.login)
 }
 

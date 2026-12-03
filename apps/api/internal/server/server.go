@@ -79,6 +79,9 @@ func New(opts Options) *gin.Engine {
 	// Rute auth publik: mustahil meminta token untuk mendapatkan token, jadi
 	// berada di luar middleware.Auth, dengan bucket rate limit tersendiri agar
 	// percobaan masuk/daftar tidak menghabiskan anggaran v1 — dan sebaliknya.
+	// Pendaftaran mati secara default agar orang luar tidak bisa membuat akun
+	// dan memakai kuota AI pemilik. Aktifkan hanya untuk pengembangan lokal;
+	// akun produksi dibuat lewat cmd/createuser.
 	//
 	// Bucket ini sengaja LEBIH KETAT dari RATE_LIMIT_RPS. Argon2id (64 MiB)
 	// membatasi throughput login ke ~10 percobaan/detik; dengan laju yang sama,
@@ -96,7 +99,7 @@ func New(opts Options) *gin.Engine {
 	}
 	authPublic := router.Group("/api/v1/auth")
 	authPublic.Use(middleware.RateLimit(authRate, authBurst, "auth"))
-	handler.RegisterPublic(authPublic)
+	handler.RegisterPublic(authPublic, opts.Config.AllowSignup)
 
 	handler.Register(v1)
 

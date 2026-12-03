@@ -262,6 +262,12 @@ func mapDBError(err error) error {
 	if err == nil {
 		return nil
 	}
+	// A write that matched no row (typically another user's id) must read as
+	// not found, not as a 500. Every caller reaches here after an ownership
+	// scoped query, so no rows means the resource is not visible to this user.
+	if errors.Is(err, pgx.ErrNoRows) {
+		return NotFound("Data")
+	}
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
 		switch pgErr.Code {

@@ -12,6 +12,7 @@ func TestLoadDefaultsToDevelopment(t *testing.T) {
 	t.Setenv("APP_ENV", "")
 	t.Setenv("DATABASE_URL", testDatabaseURL)
 	t.Setenv("AUTH_MODE", "")
+	t.Setenv("ALLOW_SIGNUP", "")
 
 	cfg, err := config.Load()
 	if err != nil {
@@ -23,6 +24,26 @@ func TestLoadDefaultsToDevelopment(t *testing.T) {
 	// Jalur lokal adalah default sejak ISSUE-15 menghapus mode dev.
 	if cfg.AuthMode != config.AuthModeSession {
 		t.Fatalf("auth mode = %q, want %q", cfg.AuthMode, config.AuthModeSession)
+	}
+	if cfg.AllowSignup {
+		t.Fatal("signup should be disabled by default")
+	}
+}
+
+func TestLoadAllowSignup(t *testing.T) {
+	for _, value := range []string{"1", "true"} {
+		t.Run(value, func(t *testing.T) {
+			t.Setenv("DATABASE_URL", testDatabaseURL)
+			t.Setenv("ALLOW_SIGNUP", value)
+
+			cfg, err := config.Load()
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !cfg.AllowSignup {
+				t.Fatalf("ALLOW_SIGNUP=%q should enable signup", value)
+			}
+		})
 	}
 }
 

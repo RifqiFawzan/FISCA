@@ -5,7 +5,7 @@ import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { Eye, EyeOff, LogIn } from "lucide-react";
 
-import { signIn, signUp, useToken, SessionError } from "@/lib/session";
+import { signIn, useToken, SessionError } from "@/lib/session";
 import { Button } from "@/components/ui/button";
 import { Field, Input } from "@/components/ui/field";
 import { Alert } from "@/components/ui/feedback";
@@ -57,26 +57,15 @@ function PasswordInput({
 }
 
 /**
- * Masuk / daftar dengan auth lokal (ISSUE-15): kredensial dikirim ke API
- * FISCA sendiri, bukan ke penyedia pihak ketiga. Tidak ada lagi jalur tempel
- * token dev — backend bahkan tidak menerima token `dev:<uuid>` lagi.
- *
- * Pendaftaran meminta nama depan & belakang karena nama itulah yang dipakai
- * aplikasi menyapa pengguna ("Halo, Raditya"). Nama belakang bersifat opsional
- * agar pengguna bernama satu kata tidak terjebak; backend turut menerima
- * `displayName` kosong dan mengisinya dari bagian sebelum "@" pada email.
+ * Masuk dengan auth lokal (ISSUE-15): kredensial dikirim ke API FISCA sendiri,
+ * bukan ke penyedia pihak ketiga. Tidak ada lagi jalur tempel token dev.
  */
 export function LoginView() {
   const router = useRouter();
-  const [mode, setMode] = useState<"signin" | "signup">("signin");
-  const [firstName, setFirstName] = useState("");
-  const [lastName, setLastName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [confirmPassword, setConfirmPassword] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
   const token = useToken();
   const alreadySignedIn = token.length > 0;
 
@@ -85,52 +74,18 @@ export function LoginView() {
     router.refresh();
   }
 
-  function toggleMode() {
-    setMode(mode === "signin" ? "signup" : "signin");
-    setError(null);
-    setNotice(null);
-    // Kata sandi tidak dipindahkan antar mode: yang satu adalah kredensial
-    // lama, yang lain baru dibuat — mencampurnya hanya membingungkan.
-    setPassword("");
-    setConfirmPassword("");
-  }
-
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     setError(null);
-    setNotice(null);
 
     if (!email.trim() || !password) {
       setError("Email dan kata sandi wajib diisi.");
       return;
     }
-    if (mode === "signup") {
-      if (!firstName.trim()) {
-        setError("Nama depan wajib diisi, karena dipakai untuk menyapa Anda.");
-        return;
-      }
-      if (password !== confirmPassword) {
-        setError("Kata sandi tidak sama. Ketik ulang dengan hati-hati.");
-        return;
-      }
-      if (password.length < 8) {
-        setError("Kata sandi minimal 8 karakter.");
-        return;
-      }
-    }
 
     setPending(true);
     try {
-      if (mode === "signin") {
-        await signIn(email.trim(), password);
-      } else {
-        const displayName = [firstName.trim(), lastName.trim()].filter(Boolean).join(" ");
-        const message = await signUp(email.trim(), password, displayName);
-        if (message) {
-          setNotice(message);
-          return;
-        }
-      }
+      await signIn(email.trim(), password);
       goHome();
     } catch (err) {
       setError(
@@ -160,14 +115,8 @@ export function LoginView() {
         </div>
 
         <div className="glass-panel rounded-xl px-5 py-6">
-          <h1 className="text-xl font-bold">
-            {mode === "signin" ? "Masuk" : "Buat akun"}
-          </h1>
-          <p className="mt-1 text-sm text-muted">
-            {mode === "signin"
-              ? "Lanjutkan dengan email Anda."
-              : "Daftar dengan nama, email, dan kata sandi."}
-          </p>
+          <h1 className="text-xl font-bold">Masuk</h1>
+          <p className="mt-1 text-sm text-muted">Lanjutkan dengan email Anda.</p>
 
           {alreadySignedIn ? (
             <div className="mt-4">
@@ -182,38 +131,7 @@ export function LoginView() {
               <Alert tone="error">{error}</Alert>
             </div>
           ) : null}
-          {notice ? (
-            <div className="mt-4">
-              <Alert tone="success">{notice}</Alert>
-            </div>
-          ) : null}
-
           <form onSubmit={submit} className="mt-5 space-y-4">
-            {mode === "signup" ? (
-              <>
-                <Field label="Nama depan" htmlFor="signup-firstname">
-                  <Input
-                    id="signup-firstname"
-                    type="text"
-                    autoComplete="given-name"
-                    placeholder="Raditya"
-                    value={firstName}
-                    onChange={(event) => setFirstName(event.target.value)}
-                  />
-                </Field>
-                <Field label="Nama belakang" htmlFor="signup-lastname" hint="Opsional">
-                  <Input
-                    id="signup-lastname"
-                    type="text"
-                    autoComplete="family-name"
-                    placeholder="Pratama"
-                    value={lastName}
-                    onChange={(event) => setLastName(event.target.value)}
-                  />
-                </Field>
-              </>
-            ) : null}
-
             <Field label="Email" htmlFor="login-email">
               <Input
                 id="login-email"
@@ -225,29 +143,14 @@ export function LoginView() {
               />
             </Field>
 
-            <Field
-              label="Kata sandi"
-              htmlFor="login-password"
-              hint={mode === "signin" ? undefined : "Minimal 8 karakter"}
-            >
+            <Field label="Kata sandi" htmlFor="login-password">
               <PasswordInput
                 id="login-password"
-                autoComplete={mode === "signin" ? "current-password" : "new-password"}
+                autoComplete="current-password"
                 value={password}
                 onChange={setPassword}
               />
             </Field>
-
-            {mode === "signup" ? (
-              <Field label="Ulangi kata sandi" htmlFor="signup-confirm">
-                <PasswordInput
-                  id="signup-confirm"
-                  autoComplete="new-password"
-                  value={confirmPassword}
-                  onChange={setConfirmPassword}
-                />
-              </Field>
-            ) : null}
 
             <Button
               type="submit"
@@ -255,15 +158,8 @@ export function LoginView() {
               className="w-full"
               icon={<LogIn className="size-4" aria-hidden />}
             >
-              {mode === "signin" ? "Masuk" : "Daftar"}
+              Masuk
             </Button>
-            <button
-              type="button"
-              onClick={toggleMode}
-              className="w-full py-3 text-center text-sm text-primary hover:underline"
-            >
-              {mode === "signin" ? "Belum punya akun? Daftar" : "Sudah punya akun? Masuk"}
-            </button>
           </form>
         </div>
 

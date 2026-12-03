@@ -32,7 +32,9 @@ type Config struct {
 	Port        string
 	DatabaseURL string
 
-	AuthMode     string
+	AuthMode string
+	// AllowSignup opts into public account creation; it is disabled by default.
+	AllowSignup  bool
 	JWKSURL      string
 	JWTIssuer    string
 	JWTAudience  string
@@ -70,6 +72,7 @@ func Load() (*Config, error) {
 		Port:                   env("API_PORT", "8080"),
 		DatabaseURL:            os.Getenv("DATABASE_URL"),
 		AuthMode:               env("AUTH_MODE", AuthModeSession),
+		AllowSignup:            envBool("ALLOW_SIGNUP"),
 		JWKSURL:                os.Getenv("AUTH_JWKS_URL"),
 		JWTIssuer:              os.Getenv("AUTH_ISSUER"),
 		JWTAudience:            os.Getenv("AUTH_AUDIENCE"),
@@ -115,6 +118,11 @@ func env(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func envBool(key string) bool {
+	value := strings.TrimSpace(os.Getenv(key))
+	return value == "1" || strings.EqualFold(value, "true")
 }
 
 func splitCSV(raw string) []string {

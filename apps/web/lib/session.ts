@@ -24,7 +24,7 @@ const API_BASE_URL =
   (process.env.NEXT_PUBLIC_API_BASE_URL ?? "").replace(/\/$/, "") ||
   "http://localhost:8080/api/v1";
 
-/** Respons `POST /auth/login` dan `POST /auth/register` (envelope `data`). */
+/** Respons `POST /auth/login` (envelope `data`). */
 type AuthPayload = {
   token: string;
   expiresAt: string;
@@ -154,35 +154,6 @@ async function authRequest(
 export async function signIn(email: string, password: string): Promise<void> {
   const payload = await authRequest("login", { body: { email, password } });
   setToken(payload.token);
-}
-
-/**
- * Daftar; mengembalikan pesan sukses kosong bila langsung masuk, atau pesan
- * yang harus ditampilkan sebagai notice. Email terdaftar diterjemahkan jadi
- * ajakan masuk — registrasi memang tidak bisa menyembunyikan hal itu, dan
- * pengguna lebih berguna diberi tahu untuk beralih ke form masuk.
- *
- * `displayName` dikirim utuh ("Raditya Pratama"); nama depan adalah token
- * pertama yang dipakai aplikasi menyapa. Bila kosong, backend mengisinya dari
- * bagian sebelum "@" pada email.
- */
-export async function signUp(
-  email: string,
-  password: string,
-  displayName = "",
-): Promise<string> {
-  try {
-    const payload = await authRequest("register", {
-      body: { email, password, displayName },
-    });
-    setToken(payload.token);
-    return "";
-  } catch (err) {
-    if (err instanceof SessionError && err.code === "CONFLICT") {
-      return "Email sudah terdaftar. Silakan masuk.";
-    }
-    throw err;
-  }
 }
 
 /**

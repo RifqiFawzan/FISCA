@@ -20,7 +20,7 @@ Keputusan arsitektur lengkap ada di [`plan.md`](./plan.md), kebutuhan produk di 
 
 Milestone M1–M7 selesai dan diverifikasi QA: fondasi Docker, ledger transaksi, idempotency, dashboard/analitik, pencarian riwayat bahasa alami, budget + proposal + approval, asisten (chat/kartu), transkripsi suara (proxy), rate limit, log terstruktur, dan seluruh halaman web yang terhubung ke API nyata.
 
-Halaman: `/home`, `/history`, `/reports`, `/budget`, `/savings`, `/profile`, `/assistant`, dan `/login` (masuk/daftar email + kata sandi).
+Halaman: `/home`, `/history`, `/reports`, `/budget`, `/savings`, `/profile`, `/assistant`, dan `/login` (masuk dengan email + kata sandi).
 
 Yang **belum** ada (tidak diklaim selesai): verifikasi STT dengan provider hosted (ISSUE-16) dan pengujian CI otomatis. Tanpa `OPENAI_API_KEY`, asisten memakai heuristik deterministik Bahasa Indonesia dan endpoint STT mengembalikan `503 AI_UNAVAILABLE` — **kecuali** `OPENAI_STT_BASE_URL` menunjuk server STT lokal (service `stt`), yang memang tidak butuh key sama sekali.
 
@@ -86,18 +86,18 @@ npm run dev        # API + web bersamaan
 
 Atau jalankan `npm run dev:api` dan `npm run dev:web` di terminal terpisah.
 
-FISCA mengautentikasi dirinya sendiri (ISSUE-15): daftar atau masuk lewat `/login`
-dengan email + kata sandi. API menerbitkan token sesi acak, menyimpan hanya
-hash SHA-256-nya, dan mencabut token itu saat keluar.
+FISCA mengautentikasi dirinya sendiri (ISSUE-15). Masuk dilakukan melalui
+`/login`; API menerbitkan token sesi acak, menyimpan hanya hash SHA-256-nya,
+dan mencabut token itu saat keluar. Signup API mati secara default agar orang
+luar tidak bisa membuat akun dan memakai kuota AI pemilik. Untuk pengembangan
+lokal, aktifkan `ALLOW_SIGNUP=1`. Akun produksi dibuat melalui CLI dari
+direktori `apps/api`:
 
+```bash
+go run ./cmd/createuser anda@example.com
 ```
-# ambil token
-curl -s -X POST http://localhost:8080/api/v1/auth/register \
-  -H 'Content-Type: application/json' \
-  -d '{"email":"anda@example.com","password":"kata-sandi-anda"}'
-# lalu pakai pada endpoint terproteksi
-Authorization: Bearer <token dari respons>
-```
+
+CLI membaca kata sandi dari stdin bila argumen kata sandi tidak diberikan.
 
 Tidak ada lagi token `dev:<uuid>` yang dipercaya apa adanya — mode itu dihapus
 agar hanya ada satu jalur auth yang benar-benar teruji. Jalur `AUTH_MODE=jwt`
@@ -110,6 +110,7 @@ dalam keadaan default.
 | Variabel | Fungsi |
 |---|---|
 | `AUTH_MODE` | `session` (auth lokal, default) atau `jwt` (Supabase JWKS RS256, dorman) |
+| `ALLOW_SIGNUP` | Default `0`; set `1` atau `true` untuk mengaktifkan signup API di lokal |
 | `OPENAI_API_KEY` | Kosong → asisten memakai heuristik lokal; STT tetap jalan bila `OPENAI_STT_BASE_URL` diisi, kalau tidak → `503 AI_UNAVAILABLE` |
 | `OPENAI_STT_BASE_URL` | Target transkripsi terpisah dari chat. Docker: `http://stt:8000/v1` (di-set compose); mode host: `http://localhost:9000/v1`. Kosong → memakai `OPENAI_BASE_URL` |
 | `OPENAI_MODEL`, `OPENAI_STT_MODEL`, `OPENAI_BASE_URL`, `AI_TIMEOUT_SECONDS` | Konfigurasi gateway AI. `OPENAI_STT_MODEL` harus sama dengan model yang terpasang di service `stt` |
@@ -129,8 +130,9 @@ dalam keadaan default.
 | `npm run db:up` / `db:down` / `db:reset` | Kontrol container Postgres saja |
 | `npm run db:migrate` / `db:rollback` / `db:status` | goose |
 | `npm run db:seed` | Fixture development (menolak `APP_ENV=production`) |
+| `cd apps/api && go run ./cmd/createuser <email> [password] [displayName]` | Buat akun lokal atau produksi; password dibaca dari stdin bila tidak diberikan |
 | `npm run test:api` | `go test ./...` (termasuk test kontrak `docs/api/openapi.yaml`) |
-| `npm run test:e2e` | Playwright E2E 9 alur wajib plan §12.5 + form masuk/daftar, viewport 1280 + 360 (butuh stack jalan) |
+| `npm run test:e2e` | Playwright E2E 9 alur wajib plan §12.5 + form masuk, viewport 1280 + 360 (butuh stack jalan) |
 | `npm run gen:api` | Regenerasi `apps/web/lib/api.gen.ts` dari `docs/api/openapi.yaml` |
 | `npm run lint:web` / `npm run build:web` | ESLint / production build |
 | `npm run test:types` | `tsc -p tsconfig.test.json` — typecheck `tests/` |
@@ -146,21 +148,21 @@ dalam keadaan default.
 |---|---|
 | `npm run test:api` | Unit + integration Go (butuh `TEST_DATABASE_URL` bila ingin integration test; lihat `docs/qa.md`) |
 | `npm run lint:web` / `npm run build:web` | ESLint + production build Next.js |
-| `npm run test:e2e` | Playwright: 9 alur wajib plan §12.5 + form masuk/daftar (`auth-form.spec.ts`), dua viewport (1280 & 360) |
+| `npm run test:e2e` | Playwright: 9 alur wajib plan §12.5 + form masuk (`auth-form.spec.ts`), dua viewport (1280 & 360) |
 | `powershell -File scripts/smoke.ps1` | Smoke API end-to-end |
 
 E2E berjalan terhadap stack Docker yang **sedang berjalan** (`npm run stack:up` dulu):
 
 ```bash
 npm run stack:up
-npm run test:e2e     # 50 test (25 definisi × 2 viewport), ±40 detik
+npm run test:e2e     # 44 test (22 definisi × 2 viewport), ±40 detik
 npm run test:types   # typecheck seluruh tests/ (Playwright tidak memeriksa tipe)
 ```
 
 Catatan E2E:
 - Memakai Chrome sistem (`channel: "chrome"`), jadi tidak perlu unduh browser Playwright.
 - Tiap test memakai **user baru** — rate limit API dihitung per user, dan berbagi satu user membuat test berikutnya kena `429`.
-- Panggilan `register`/`login` berbeda: bucket-nya **per IP** dan sengaja ketat (`RATE_LIMIT_RPS/4`). Sebisa mungkin buat akun persiapan lewat API, bukan lewat form, agar test baru tidak menghabiskan kuota itu.
+- Panggilan `register`/`login` berbeda: bucket-nya **per IP** dan sengaja ketat (`RATE_LIMIT_RPS/4`). E2E menyiapkan akun lewat endpoint register lokal (`ALLOW_SIGNUP=1`), bukan lewat form, agar test baru tidak menghabiskan kuota itu. Untuk produksi, buat akun lewat `go run ./cmd/createuser`.
 - `globalSetup` / `globalTeardown` menghapus semua user E2E (`email LIKE 'e2e-%@fisca.test'`); semua data mereka ikut terhapus (cascade), termasuk sesinya. Akun smoke sengaja tidak disentuh, karena penghapusannya mentok di `budget_categories.category_id` (`ON DELETE RESTRICT`).
 - Alur voice memakai mikrofon palsu + STT yang di-mock: provider asli butuh `OPENAI_API_KEY` (ISSUE-16).
 
@@ -224,6 +226,8 @@ docs/
   tidak bisa dipakai untuk menebak keberadaan akun.
 - Endpoint auth memakai bucket rate limit sendiri; Argon2id menambah biaya per
   percobaan di atasnya.
+- Signup API mati secara default. Aktifkan hanya untuk pengembangan lokal;
+  akun produksi dibuat lewat `cmd/createuser`.
 - Command `seed` menolak berjalan saat `APP_ENV=production`.
 - Saldo rekening diturunkan dari ledger transaksi, bukan kolom saldo yang bisa diubah langsung.
 - Mutasi tulis wajib `Idempotency-Key`; retry tidak menggandakan transaksi.

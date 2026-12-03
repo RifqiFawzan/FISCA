@@ -45,7 +45,7 @@ func newEnv(t *testing.T) *testEnv {
 	t.Helper()
 	return newEnvWithVerifier(t, config.AuthModeSession, func(*pgxpool.Pool) auth.Verifier {
 		return stubVerifier{}
-	})
+	}, true)
 }
 
 // newEnvWithSessionAuth membangun router dengan verifier sesi ASLI, supaya
@@ -54,7 +54,7 @@ func newEnv(t *testing.T) *testEnv {
 // membuktikan verifier produksi bekerja.
 func newEnvWithSessionAuth(t *testing.T) *testEnv {
 	t.Helper()
-	return newEnvWithVerifier(t, config.AuthModeSession, auth.NewSessionVerifier)
+	return newEnvWithVerifier(t, config.AuthModeSession, auth.NewSessionVerifier, true)
 }
 
 const stubTokenPrefix = "stub:"
@@ -81,7 +81,7 @@ func (stubVerifier) Verify(_ context.Context, raw string) (string, error) {
 // is built from the pool so pool-backed verifiers (session) can be injected;
 // it runs after the TEST_DATABASE_URL skip, so a missing database never reaches
 // the factory.
-func newEnvWithVerifier(t *testing.T, mode string, build func(*pgxpool.Pool) auth.Verifier) *testEnv {
+func newEnvWithVerifier(t *testing.T, mode string, build func(*pgxpool.Pool) auth.Verifier, allowSignup bool) *testEnv {
 	t.Helper()
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
@@ -100,6 +100,7 @@ func newEnvWithVerifier(t *testing.T, mode string, build func(*pgxpool.Pool) aut
 	cfg := &config.Config{
 		Env:                    config.EnvDevelopment,
 		AuthMode:               mode,
+		AllowSignup:            allowSignup,
 		CORSOrigins:            []string{},
 		RateLimitRPS:           10000,
 		RateLimitBurst:         10000,
@@ -538,7 +539,7 @@ func TestJWTModeAcceptsSignedTokenAndRejectsOthers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new jwt verifier: %v", err)
 	}
-	e := newEnvWithVerifier(t, config.AuthModeJWT, func(*pgxpool.Pool) auth.Verifier { return verifier })
+	e := newEnvWithVerifier(t, config.AuthModeJWT, func(*pgxpool.Pool) auth.Verifier { return verifier }, true)
 	if verifier.Mode() != "jwt" {
 		t.Fatalf("mode = %q, want jwt", verifier.Mode())
 	}
@@ -787,5 +788,31 @@ func TestBudgetCorrectionStillCreatesProposal(t *testing.T) {
 	card := dataOf(r)["card"].(map[string]any)
 	if card["type"] != "budget_proposal" {
 		t.Fatalf("card type = %v, want budget_proposal (body: %s)", card["type"], r.Raw)
+	}
+}
+
+// A write against another user's account or category must read as not found,
+// not as a 500. The ownership filter matches no row, so mapDBError turns
+// pgx.ErrNoRows into 404 instead of leaking an internal error.
+func TestCrossUserAccountAndCategoryUpdateIsNotFound(t *testing.T) {
+	e := newEnv(t)
+	owner := e.newUser()
+	other := e.newUser()
+
+	accountID := e.defaultAccount(owner)
+	if r := e.call(other, http.MethodPatch, "/api/v1/accounts/"+accountID, map[string]any{"name": "dibajak"}, ""); r.Status != http.StatusNotFound {
+		t.Fatalf("cross-user account patch = %d, want 404 (body: %s)", r.Status, r.Raw)
+	}
+
+	created := e.call(owner, http.MethodPost, "/api/v1/categories", map[string]any{"name": "Uji Lintas", "kind": "expense"}, "")
+	if created.Status != http.StatusCreated {
+		t.Fatalf("create category = %d: %s", created.Status, created.Raw)
+	}
+	categoryID, _ := dataOf(created)["id"].(string)
+	if categoryID == "" {
+		t.Fatalf("category id missing: %s", created.Raw)
+	}
+	if r := e.call(other, http.MethodPatch, "/api/v1/categories/"+categoryID, map[string]any{"name": "dibajak"}, ""); r.Status != http.StatusNotFound {
+		t.Fatalf("cross-user category patch = %d, want 404 (body: %s)", r.Status, r.Raw)
 	}
 }
