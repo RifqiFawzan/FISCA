@@ -13,8 +13,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime/multipart"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -29,13 +31,114 @@ type Intent struct {
 	Amount       int64   `json:"amount"`
 	Description  string  `json:"description"`
 	CategoryName string  `json:"categoryName"`
+	Items        []Item  `json:"items"`
 	AccountName  string  `json:"accountName"`
 	Period       string  `json:"period"`
 	Query        string  `json:"query"`
-	Answer       string  `json:"answer"` // jawaban natural untuk kind=consultation
+	Answer       string  `json:"answer"`   // jawaban natural untuk kind=consultation
 	WithCard     bool    `json:"withCard"` // true: simpan snapshot financial_summary sebagai konteks statistik internal
 	Rationale    string  `json:"rationale"`
 	Confidence   float64 `json:"confidence"`
+}
+
+// Item is one transaction in a multi-transaction intent.
+type Item struct {
+	Type         string `json:"type"`
+	Amount       int64  `json:"amount"`
+	Description  string `json:"description"`
+	CategoryName string `json:"categoryName"`
+}
+
+type intentFields Intent
+
+func (i *Intent) UnmarshalJSON(data []byte) error {
+	var decoded struct {
+		*intentFields
+		Amount     json.RawMessage `json:"amount"`
+		Confidence json.RawMessage `json:"confidence"`
+	}
+	decoded.intentFields = (*intentFields)(i)
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	amount, err := decodeInt64(decoded.Amount)
+	if err != nil {
+		return fmt.Errorf("amount: %w", err)
+	}
+	confidence, err := decodeFloat64(decoded.Confidence)
+	if err != nil {
+		return fmt.Errorf("confidence: %w", err)
+	}
+	i.Amount = amount
+	i.Confidence = confidence
+	return nil
+}
+
+type itemFields Item
+
+func (i *Item) UnmarshalJSON(data []byte) error {
+	var decoded struct {
+		*itemFields
+		Amount json.RawMessage `json:"amount"`
+	}
+	decoded.itemFields = (*itemFields)(i)
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	amount, err := decodeInt64(decoded.Amount)
+	if err != nil {
+		return fmt.Errorf("amount: %w", err)
+	}
+	i.Amount = amount
+	return nil
+}
+
+func decodeInt64(raw json.RawMessage) (int64, error) {
+	value, err := decodeNumber(raw)
+	if err != nil {
+		return 0, err
+	}
+	integer, err := strconv.ParseInt(value, 10, 64)
+	if err == nil {
+		return integer, nil
+	}
+	number, err := strconv.ParseFloat(value, 64)
+	if err != nil || math.IsNaN(number) || math.IsInf(number, 0) ||
+		number != math.Trunc(number) || number >= math.MaxInt64 || number < math.MinInt64 {
+		return 0, fmt.Errorf("invalid integer %q", value)
+	}
+	return int64(number), nil
+}
+
+func decodeFloat64(raw json.RawMessage) (float64, error) {
+	value, err := decodeNumber(raw)
+	if err != nil {
+		return 0, err
+	}
+	number, err := strconv.ParseFloat(value, 64)
+	if err != nil {
+		return 0, fmt.Errorf("invalid number %q", value)
+	}
+	return number, nil
+}
+
+func decodeNumber(raw json.RawMessage) (string, error) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || string(raw) == "null" {
+		return "0", nil
+	}
+	if raw[0] == '"' {
+		var value string
+		if err := json.Unmarshal(raw, &value); err != nil {
+			return "", err
+		}
+		return strings.TrimSpace(value), nil
+	}
+	var value json.Number
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return "", err
+	}
+	return value.String(), nil
 }
 
 // Context carries the user's vocabulary so the model can only choose real
@@ -152,10 +255,11 @@ func (c *Client) ExtractIntent(ctx context.Context, text string, cctx Context) (
 	system := `Kamu adalah AI Personal Finance Assistant untuk aplikasi keuangan pribadi Indonesia: profesional, teliti, objektif, dan komunikatif. Balas HANYA JSON valid dengan skema:
 {"kind":"create_transaction|spending_summary|spending_comparison|largest_transactions|unusual_spending|search|budget_status|proposal|unpaid_invoices|cash_flow_forecast|consultation|balance|delete_transaction|unknown",
  "type":"income|expense|transfer|payable|receivable|",
- "amount":0,
- "description":"",
- "categoryName":"",
- "accountName":"",
+  "amount":0,
+  "description":"",
+  "categoryName":"",
+  "items":[{"type":"income|expense","amount":0,"description":"","categoryName":""}],
+  "accountName":"",
  "period":"today|this_month|last_month|next_month|Nd (rentang N hari terakhir, contoh2 hari ->2d,7 hari ->7d)|this_year|YYYY-MM|YYYY-MM-DD|",
  "query":"",
  "answer":"",
@@ -191,7 +295,7 @@ Format jawaban kind=consultation (saran/analisis):
 DILARANG create_transaction bila pengguna: bertanya tentang pengeluaran, menanyakan invoice yang belum dibayar, meminta pendapat atau analisis, membicarakan rencana pembelian, membuat pengandaian, atau menanyakan kewajaran suatu biaya.
 Contoh "Apakah makan 4 kali dengan total 80 ribu boros?" -> consultation, BUKAN pencatatan. Contoh "Tadi saya makan siang 25 ribu" -> create_transaction. Contoh "Invoice mana yang belum dibayar?" -> unpaid_invoices, BUKAN pencatatan.
 Bila informasi transaksi kurang (mis. tanpa nominal atau tanpa deskripsi), tetap kirim create_transaction dengan field yang kosong; aplikasi yang menanyakan kelanjutannya.
-Kalimat berisi beberapa item belanja ("makan nasgor 15rb dan minum 6rb") tetap create_transaction; JANGAN mengambil hanya item pertama. Isi "amount" dengan TOTAL semua nominal yang disebut (15000+6000=21000); aplikasi memecahnya jadi baris terpisah bila ada pemisah.
+Kalimat berisi beberapa transaksi ("gaji 5jt dan beli kopi 20rb") tetap kind "create_transaction". Isi "items" dengan minimal 2 item dan detail masing-masing: type sendiri ("income" atau "expense", bukan "transfer"), amount berupa nominal item itu, description menyebut objek transaksi (jangan hanya kata kerja), dan categoryName hanya kategori yang ada pada daftar pengguna atau "" bila tidak ada yang cocok. Jangan mengambil hanya item pertama. Field "amount" tetap berisi total semua nominal yang disebut. Untuk pesan dengan satu transaksi, isi "items" dengan [].
 
 Aturan wajib:
 - Uang selalu integer rupiah: "25rb"=25000, "1,5jt"=1500000. Tanpa nominal -> amount 0. JANGAN PERNAH mengarang nominal, transaksi, atau angka.
@@ -210,9 +314,9 @@ Akun pengguna: ` + accountList + `
 Konteks keuangan pengguna (angka nyata dari backend): ` + cctx.Financial
 
 	body := chatRequest{
-		Model:       c.Model,
-		Temperature: 0.1,
-		Messages:    buildMessages(system, cctx.History, text),
+		Model:          c.Model,
+		Temperature:    0.1,
+		Messages:       buildMessages(system, cctx.History, text),
 		ResponseFormat: map[string]any{"type": "json_object"},
 	}
 	raw, err := c.postChat(ctx, body)
@@ -220,14 +324,63 @@ Konteks keuangan pengguna (angka nyata dari backend): ` + cctx.Financial
 		return Intent{}, err
 	}
 
-	var intent Intent
-	if err := json.Unmarshal(raw, &intent); err != nil {
+	intent, err := parseIntent(raw)
+	if err != nil {
 		return Intent{}, fmt.Errorf("parse intent: %w", err)
 	}
 	if intent.Kind == "" {
 		intent.Kind = "unknown"
 	}
 	return intent, nil
+}
+
+func parseIntent(raw []byte) (Intent, error) {
+	var intent Intent
+	if err := json.Unmarshal(raw, &intent); err == nil {
+		return intent, nil
+	} else if object, ok := firstJSONObject(raw); ok {
+		if objectErr := json.Unmarshal(object, &intent); objectErr == nil {
+			return intent, nil
+		} else {
+			return Intent{}, objectErr
+		}
+	} else {
+		return Intent{}, err
+	}
+}
+
+func firstJSONObject(raw []byte) ([]byte, bool) {
+	start, depth := -1, 0
+	inString, escaped := false, false
+	for index, char := range raw {
+		if inString {
+			if escaped {
+				escaped = false
+			} else if char == '\\' {
+				escaped = true
+			} else if char == '"' {
+				inString = false
+			}
+			continue
+		}
+		switch char {
+		case '"':
+			inString = true
+		case '{':
+			if depth == 0 {
+				start = index
+			}
+			depth++
+		case '}':
+			if depth > 0 {
+				depth--
+				if depth == 0 {
+					return raw[start : index+1], true
+				}
+			}
+		}
+	}
+	return nil, false
 }
 
 // buildMessages assembles the chat request: fixed system prompt, the context

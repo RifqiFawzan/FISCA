@@ -1,6 +1,10 @@
 package service
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/fisca-app/fisca/apps/api/internal/ai"
+)
 
 func TestSplitTransactionSegments(t *testing.T) {
 	cases := []struct {
@@ -113,5 +117,51 @@ func TestMatchCategoryID(t *testing.T) {
 	}
 	if got := matchCategoryID(categories, "income", "gaji bulanan 5jt"); got != "cat-2" {
 		t.Errorf("match = %q, want cat-2", got)
+	}
+}
+
+func TestParseAIMultiSegmentsKeepsPerItemTypeAmountAndCategory(t *testing.T) {
+	categories := []CategoryDTO{
+		{ID: "food", Name: "Makanan", Kind: "expense"},
+		{ID: "salary", Name: "Gaji", Kind: "income"},
+	}
+	segments := parseAIMultiSegments([]ai.Item{
+		{Type: "income", Amount: 5_000_000, Description: "Gaji", CategoryName: "gaji"},
+		{Type: "expense", Amount: 20_000, Description: "Kopi", CategoryName: "MAKANAN"},
+	}, categories, "chat")
+	if len(segments) != 2 {
+		t.Fatalf("segments = %d, want 2", len(segments))
+	}
+	want := []struct {
+		kind, description, category string
+		amount                      int64
+	}{
+		{kind: "income", description: "Gaji", category: "salary", amount: 5_000_000},
+		{kind: "expense", description: "Kopi", category: "food", amount: 20_000},
+	}
+	for i, segment := range segments {
+		if segment.input.Type != want[i].kind || segment.input.Description != want[i].description ||
+			segment.input.Amount != want[i].amount || segment.input.CategoryID == nil ||
+			*segment.input.CategoryID != want[i].category {
+			t.Errorf("segment[%d] = %+v, want %+v", i, segment.input, want[i])
+		}
+	}
+}
+
+func TestParseAIMultiSegmentsLeavesUnmatchedCategoryEmptyAndRejectsBareVerb(t *testing.T) {
+	categories := []CategoryDTO{{ID: "food", Name: "Makanan", Kind: "expense"}}
+	unmatched := parseAIMultiSegments([]ai.Item{
+		{Type: "expense", Amount: 15_000, Description: "Roti", CategoryName: "Roti"},
+		{Type: "expense", Amount: 20_000, Description: "Kopi"},
+	}, categories, "chat")
+	if len(unmatched) != 2 || unmatched[0].input.CategoryID != nil {
+		t.Fatalf("unmatched category should remain empty: %+v", unmatched)
+	}
+	bare := parseAIMultiSegments([]ai.Item{
+		{Type: "expense", Amount: 50_000, Description: "Bayar"},
+		{Type: "expense", Amount: 20_000, Description: "Beli"},
+	}, categories, "chat")
+	if bare != nil {
+		t.Fatalf("bare verbs should not produce transactions: %+v", bare)
 	}
 }

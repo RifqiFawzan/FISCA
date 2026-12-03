@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/fisca-app/fisca/apps/api/internal/ai"
 	"github.com/fisca-app/fisca/apps/api/internal/infrastructure/database/generated"
 )
 
@@ -18,8 +19,9 @@ var segmentSplitRe = regexp.MustCompile(`\s*(?:,|;|\+|&|\bdan\b|\bterus\b|\blalu
 
 // multiSegment is one parsed item of a multi-transaction sentence.
 type multiSegment struct {
-	phrase string
-	input  CreateTransactionInput
+	phrase         string
+	input          CreateTransactionInput
+	categoryFromAI bool
 }
 
 // splitTransactionSegments breaks a sentence into candidate item phrases.
@@ -88,6 +90,63 @@ func (s *Service) buildMultiInputs(
 	if parsed == nil {
 		return nil
 	}
+	return s.applyDefaultAccount(ctx, q, userID, parsed)
+}
+
+func parseAIMultiSegments(items []ai.Item, categories []CategoryDTO, source string) []multiSegment {
+	if len(items) < 2 {
+		return nil
+	}
+	segments := make([]multiSegment, 0, len(items))
+	for _, item := range items {
+		kind := strings.ToLower(strings.TrimSpace(item.Type))
+		description := strings.TrimSpace(item.Description)
+		if (kind != "income" && kind != "expense") || item.Amount <= 0 ||
+			description == "" || isBareMultiItemDescription(description) {
+			return nil
+		}
+		if source == "" {
+			source = "chat"
+		}
+		input := CreateTransactionInput{
+			Type:        kind,
+			Amount:      item.Amount,
+			Description: description,
+			Source:      source,
+		}
+		for _, category := range categories {
+			if category.Kind == kind && strings.EqualFold(category.Name, strings.TrimSpace(item.CategoryName)) {
+				id := category.ID
+				input.CategoryID = &id
+				break
+			}
+		}
+		segments = append(segments, multiSegment{phrase: description, input: input, categoryFromAI: true})
+	}
+	return segments
+}
+
+func (s *Service) buildMultiInputsFromAI(
+	ctx context.Context,
+	q *generated.Queries,
+	userID uuid.UUID,
+	items []ai.Item,
+	categories []CategoryDTO,
+	source string,
+) []multiSegment {
+	parsed := parseAIMultiSegments(items, categories, source)
+	if parsed == nil {
+		return nil
+	}
+	return s.applyDefaultAccount(ctx, q, userID, parsed)
+}
+
+func (s *Service) applyDefaultAccount(
+	ctx context.Context,
+	q *generated.Queries,
+	userID uuid.UUID,
+	parsed []multiSegment,
+) []multiSegment {
 	accounts, err := s.ListAccounts(ctx, q, userID)
 	if err != nil {
 		return nil
@@ -120,8 +179,10 @@ func (s *Service) createMultiple(
 
 	for i := range segments {
 		segment := &segments[i]
-		if id := matchCategoryID(categories, segment.input.Type, segment.phrase); id != "" {
-			segment.input.CategoryID = &id
+		if segment.input.CategoryID == nil && !segment.categoryFromAI {
+			if id := matchCategoryID(categories, segment.input.Type, segment.phrase); id != "" {
+				segment.input.CategoryID = &id
+			}
 		}
 		tx, txWarnings, err := s.CreateTransaction(ctx, q, userID, segment.input, wc)
 		if err != nil {
@@ -148,6 +209,16 @@ func (s *Service) createMultiple(
 		Items:       created,
 		Warnings:    warnings,
 	}, nil
+}
+
+func isBareMultiItemDescription(description string) bool {
+	normalized := strings.Trim(strings.ToLower(strings.TrimSpace(description)), ".!?")
+	switch normalized {
+	case "bayar", "beli", "catat", "jual", "terima", "transfer", "kirim":
+		return true
+	default:
+		return isGenericDescription(normalized)
+	}
 }
 
 // matchCategoryID finds a category whose name appears in the phrase.

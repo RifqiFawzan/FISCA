@@ -1123,9 +1123,42 @@ func (s *Service) handleCreate(ctx context.Context, q *generated.Queries, userID
 		input.Type = "expense"
 	}
 
-	// One sentence, several transactions (plan.md §12.4, PRD §22.3). Every
-	// segment must carry its own amount and description, otherwise the whole
-	// sentence goes through the normal single-transaction path.
+	if len(intent.Items) >= 2 {
+		for _, item := range intent.Items {
+			if !isBareMultiItemDescription(item.Description) {
+				continue
+			}
+			itemType := strings.ToLower(strings.TrimSpace(item.Type))
+			if itemType != "income" && itemType != "expense" {
+				itemType = input.Type
+			}
+			if itemType != "income" && itemType != "expense" {
+				itemType = "expense"
+			}
+			itemInput := CreateTransactionInput{
+				Type:        itemType,
+				Amount:      item.Amount,
+				Description: strings.TrimSpace(item.Description),
+				Source:      input.Source,
+			}
+			missing := []string{"description"}
+			if item.Amount <= 0 {
+				missing = append(missing, "amount")
+			}
+			return s.clarify(ctx, q, userID, conversationID, itemInput, missing,
+				"Sebutkan objek transaksi yang dimaksud, misalnya: bayar listrik 50rb.")
+		}
+		if segments := s.buildMultiInputsFromAI(ctx, q, userID, intent.Items, categories, input.Source); segments != nil {
+			if date := parseRelativeDate(text, s.Now(), s.location(ctx, q, userID)); date != nil {
+				for i := range segments {
+					segments[i].input.OccurredAt = date
+				}
+			}
+			return s.createMultiple(ctx, q, userID, segments, categories, wc)
+		}
+	}
+
+	// Legacy JSON responses and incomplete AI item lists retain the text splitter.
 	if segments := s.buildMultiInputs(ctx, q, userID, text, input.Type, input.Source); segments != nil {
 		if date := parseRelativeDate(text, s.Now(), s.location(ctx, q, userID)); date != nil {
 			for i := range segments {
@@ -2041,7 +2074,7 @@ func cleanDescription(text string) string {
 // assistant asks instead of guessing (PRD §7.4 ambiguity → clarification).
 var genericDescriptions = map[string]struct{}{
 	"bayar": {}, "beli": {}, "belanja": {}, "belanjaan": {}, "jajan": {},
-	"catat": {}, "terima": {}, "keluar": {}, "masuk": {}, "transfer": {},
+	"catat": {}, "jual": {}, "terima": {}, "kirim": {}, "keluar": {}, "masuk": {}, "transfer": {},
 	"pengeluaran": {}, "pemasukan": {}, "nabung": {}, "tambah": {},
 }
 
