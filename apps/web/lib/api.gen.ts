@@ -2374,6 +2374,8 @@ export interface components {
             amount?: number;
             /** Format: uuid */
             categoryId?: string;
+            /** Format: uuid */
+            accountId?: string;
             /** Format: date-time */
             occurredAt?: string;
             notes?: string;

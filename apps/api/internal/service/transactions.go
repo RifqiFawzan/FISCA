@@ -240,6 +240,7 @@ type UpdateTransactionInput struct {
 	Description *string    `json:"description"`
 	Amount      *int64     `json:"amount"`
 	CategoryID  *string    `json:"categoryId"`
+	AccountID   *string    `json:"accountId"`
 	OccurredAt  *time.Time `json:"occurredAt"`
 	Notes       *string    `json:"notes"`
 }
@@ -284,10 +285,29 @@ func (s *Service) UpdateTransaction(
 	if in.Amount != nil && *in.Amount <= 0 {
 		return TransactionDTO{}, Invalid("amount", "Nominal harus lebih dari 0")
 	}
+	var accountID pgtype.UUID
+	if in.AccountID != nil {
+		if before.Type == "transfer" {
+			return TransactionDTO{}, Invalid("accountId", "Sumber dana transfer tidak dapat diubah dari halaman ini")
+		}
+		parsedAccountID, err := parseUUID(*in.AccountID)
+		if err != nil {
+			return TransactionDTO{}, err
+		}
+		account, err := q.GetAccountForUser(ctx, generated.GetAccountForUserParams{
+			ID:     pgUUIDValue(parsedAccountID),
+			UserID: pgUUIDValue(userID),
+		})
+		if err != nil || account.ArchivedAt.Valid {
+			return TransactionDTO{}, NotFound("Akun")
+		}
+		accountID = account.ID
+	}
 
 	params := generated.UpdateTransactionParams{
 		Description:     description,
 		Amount:          in.Amount,
+		AccountID:       accountID,
 		ID:              pgUUIDValue(txID),
 		UserID:          pgUUIDValue(userID),
 		ExpectedVersion: in.Version,

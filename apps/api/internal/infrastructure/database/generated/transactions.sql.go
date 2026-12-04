@@ -340,12 +340,13 @@ UPDATE transactions
 SET description = COALESCE($1, description),
     amount      = COALESCE($2, amount),
     category_id = COALESCE($3, category_id),
-    occurred_at = COALESCE($4, occurred_at),
-    notes       = COALESCE($5, notes),
+    account_id  = COALESCE($4, account_id),
+    occurred_at = COALESCE($5, occurred_at),
+    notes       = COALESCE($6, notes),
     version     = version + 1
-WHERE id = $6
-  AND user_id = $7
-  AND version = $8
+WHERE id = $7
+  AND user_id = $8
+  AND version = $9
   AND status = 'active'
 RETURNING id, user_id, type, amount, currency, description, category_id, account_id, from_account_id, to_account_id, payment_method, merchant_name, occurred_at, notes, source, status, voided_at, void_reason, refund_of_id, version, created_at, updated_at
 `
@@ -354,6 +355,7 @@ type UpdateTransactionParams struct {
 	Description     *string            `json:"description"`
 	Amount          *int64             `json:"amount"`
 	CategoryID      pgtype.UUID        `json:"category_id"`
+	AccountID       pgtype.UUID        `json:"account_id"`
 	OccurredAt      pgtype.Timestamptz `json:"occurred_at"`
 	Notes           *string            `json:"notes"`
 	ID              pgtype.UUID        `json:"id"`
@@ -366,6 +368,7 @@ func (q *Queries) UpdateTransaction(ctx context.Context, arg UpdateTransactionPa
 		arg.Description,
 		arg.Amount,
 		arg.CategoryID,
+		arg.AccountID,
 		arg.OccurredAt,
 		arg.Notes,
 		arg.ID,

@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 
 import { api, errorMessage, useHasToken } from "@/lib/api";
-import type { Transaction } from "@/lib/api";
+import type { Account, Category, Transaction } from "@/lib/api";
 import { useAction, useApi } from "@/lib/use-api";
 import { useIsDesktop } from "@/lib/use-desktop";
 import { formatDayMonthYear, formatIDR, formatSignedIDR } from "@/lib/format";
@@ -292,7 +292,10 @@ export function HistoryView() {
                   </p>
                 </header>
                 <DetailPanel
+                  key={selected.id}
                   transaction={selected}
+                  accounts={accounts.data ?? []}
+                  categories={categories.data ?? []}
                   onChanged={() => {
                     setSelected(null);
                     setNonce((n) => n + 1);
@@ -330,6 +333,8 @@ export function HistoryView() {
       {selected && !desktop ? (
         <DetailSheet
           transaction={selected}
+          accounts={accounts.data ?? []}
+          categories={categories.data ?? []}
           onClose={() => setSelected(null)}
           onChanged={() => {
             setSelected(null);
@@ -353,21 +358,26 @@ function detailSubtitle(transaction: Transaction) {
 
 function DetailPanel({
   transaction,
+  accounts,
+  categories,
   onChanged,
 }: {
   transaction: Transaction;
+  accounts: Account[];
+  categories: Category[];
   onChanged: () => void;
 }) {
   const detail = useApi(() => api.transactions.get(transaction.id), `detail:${transaction.id}`);
   const action = useAction();
-  const [editing, setEditing] = useState(false);
-  const [description, setDescription] = useState(transaction.description);
-  const [amount, setAmount] = useState(String(transaction.amount));
-  const [reason, setReason] = useState("");
-  const [voiding, setVoiding] = useState(false);
-
   const current = detail.data?.transaction ?? transaction;
   const audit = detail.data?.audit ?? [];
+  const [editing, setEditing] = useState(false);
+  const [description, setDescription] = useState(current.description);
+  const [amount, setAmount] = useState(String(current.amount));
+  const [accountId, setAccountId] = useState(current.accountId ?? "");
+  const [categoryId, setCategoryId] = useState(current.categoryId ?? "");
+  const [reason, setReason] = useState("");
+  const [voiding, setVoiding] = useState(false);
 
   async function saveEdit() {
     const value = Number(amount);
@@ -379,6 +389,8 @@ function DetailPanel({
         version: current.version,
         description: description.trim() || current.description,
         amount: value,
+        ...(current.type !== "transfer" && accountId ? { accountId } : {}),
+        ...(current.type !== "transfer" && categoryId ? { categoryId } : {}),
       }),
     );
     if (result) onChanged();
@@ -424,6 +436,41 @@ function DetailPanel({
                 className="financial"
               />
             </Field>
+            {current.type !== "transfer" ? (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <Field label="Kategori" htmlFor="edit-category">
+                  <Select
+                    id="edit-category"
+                    value={categoryId}
+                    onChange={(event) => setCategoryId(event.target.value)}
+                  >
+                    <option value="" disabled>Pilih kategori</option>
+                    {categories
+                      .filter((category) => category.kind === current.type)
+                      .map((category) => (
+                        <option key={category.id} value={category.id}>
+                          {category.name}
+                        </option>
+                      ))}
+                  </Select>
+                </Field>
+                <Field label="Akun" htmlFor="edit-account">
+                  <Select
+                    id="edit-account"
+                    value={accountId}
+                    onChange={(event) => setAccountId(event.target.value)}
+                  >
+                    <option value="" disabled>Pilih akun</option>
+                    {accounts.map((account) => (
+                      <option key={account.id} value={account.id}>
+                        {account.name}
+                        {account.isDefault ? " (utama)" : ""}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+              </div>
+            ) : null}
             <div className="flex gap-2">
               <Button variant="ghost" onClick={() => setEditing(false)}>Batal</Button>
               <Button loading={action.pending} onClick={saveEdit} className="flex-1">
@@ -501,10 +548,14 @@ function DetailPanel({
 
 function DetailSheet({
   transaction,
+  accounts,
+  categories,
   onClose,
   onChanged,
 }: {
   transaction: Transaction;
+  accounts: Account[];
+  categories: Category[];
   onClose: () => void;
   onChanged: () => void;
 }) {
@@ -515,7 +566,13 @@ function DetailSheet({
       title="Detail transaksi"
       description={detailSubtitle(transaction)}
     >
-      <DetailPanel transaction={transaction} onChanged={onChanged} />
+      <DetailPanel
+        key={transaction.id}
+        transaction={transaction}
+        accounts={accounts}
+        categories={categories}
+        onChanged={onChanged}
+      />
     </Sheet>
   );
 }

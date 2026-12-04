@@ -1583,6 +1583,7 @@ components:
         description: {type: string}
         amount: {type: integer, format: int64}
         categoryId: {type: string, format: uuid}
+        accountId: {type: string, format: uuid}
         occurredAt: {type: string, format: date-time}
         notes: {type: string}
       additionalProperties: false

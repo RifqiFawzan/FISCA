@@ -301,6 +301,7 @@ export const api = {
         description?: string;
         amount?: number;
         categoryId?: string | null;
+        accountId?: string | null;
         occurredAt?: string;
         notes?: string | null;
       },

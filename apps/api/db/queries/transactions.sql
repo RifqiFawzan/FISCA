@@ -78,6 +78,7 @@ UPDATE transactions
 SET description = COALESCE(sqlc.narg('description'), description),
     amount      = COALESCE(sqlc.narg('amount'), amount),
     category_id = COALESCE(sqlc.narg('category_id'), category_id),
+    account_id  = COALESCE(sqlc.narg('account_id'), account_id),
     occurred_at = COALESCE(sqlc.narg('occurred_at'), occurred_at),
     notes       = COALESCE(sqlc.narg('notes'), notes),
     version     = version + 1
