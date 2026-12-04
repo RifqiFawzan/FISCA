@@ -115,7 +115,7 @@ func (q *Queries) GetCashFlowBuckets(ctx context.Context, arg GetCashFlowBuckets
 const getCategoryBudgetSpend = `-- name: GetCategoryBudgetSpend :many
 SELECT
     bc.category_id,
-    COALESCE(c.name, 'Uncategorized') AS category_name,
+    COALESCE(c.name, 'Tanpa kategori') AS category_name,
     bc.limit_amount,
     COALESCE(SUM(t.amount), 0)::bigint AS spent
 FROM budget_categories bc
@@ -255,7 +255,7 @@ const getMonthlyCategoryTotals = `-- name: GetMonthlyCategoryTotals :many
 SELECT
     date_trunc('month', t.occurred_at)::date AS month,
     t.category_id,
-    COALESCE(c.name, 'Uncategorized')       AS category_name,
+    COALESCE(c.name, 'Tanpa kategori')       AS category_name,
     SUM(t.amount)::bigint                   AS total,
     COUNT(*)::bigint                        AS transaction_count
 FROM transactions t
@@ -460,7 +460,7 @@ func (q *Queries) GetRecentTransactions(ctx context.Context, arg GetRecentTransa
 const getSpendingByCategory = `-- name: GetSpendingByCategory :many
 SELECT
     t.category_id,
-    COALESCE(c.name, 'Uncategorized') AS category_name,
+    COALESCE(c.name, 'Tanpa kategori') AS category_name,
     COALESCE(c.color, '#64748B')      AS color,
     SUM(t.amount)::bigint             AS total,
     COUNT(*)::bigint                  AS transaction_count

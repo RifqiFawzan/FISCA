@@ -284,7 +284,11 @@ export function ReportsView() {
               <Card>
                 <CardHeader
                   title="Perbandingan dengan periode sebelumnya"
-                  description={compData?.previousPeriod.label ?? sumData.period.label}
+                  description={
+                    compData
+                      ? `${compData.previousPeriod.label} dibanding ${compData.period.label}`
+                      : sumData.period.label
+                  }
                 />
                 <CardBody>
                   {comparison.loading && !compData ? (
@@ -300,14 +304,14 @@ export function ReportsView() {
                           <span className="min-w-0 truncate">{row.name}</span>
                           <span className="financial shrink-0 text-muted">{formatIDR(row.current)}</span>
                           <span
-                            className={`financial flex w-28 shrink-0 items-center justify-end gap-1 font-semibold ${
+                            className={`financial flex w-32 shrink-0 items-center justify-end gap-1 whitespace-nowrap font-semibold ${
                               row.delta > 0 ? "text-expense" : row.delta < 0 ? "text-income" : "text-muted"
                             }`}
                           >
                             {row.delta > 0 ? (
-                              <ArrowUpRight className="size-3.5" aria-hidden />
+                              <ArrowUpRight className="size-3.5 shrink-0" aria-hidden />
                             ) : row.delta < 0 ? (
-                              <ArrowDownRight className="size-3.5" aria-hidden />
+                              <ArrowDownRight className="size-3.5 shrink-0" aria-hidden />
                             ) : null}
                             {formatSignedIDR(row.delta)}
                           </span>
