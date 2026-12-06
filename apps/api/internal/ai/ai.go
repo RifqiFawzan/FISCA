@@ -215,10 +215,12 @@ type chatMessage struct {
 }
 
 type chatRequest struct {
-	Model          string         `json:"model"`
-	Messages       []chatMessage  `json:"messages"`
-	Temperature    float64        `json:"temperature"`
-	ResponseFormat map[string]any `json:"response_format,omitempty"`
+	Model               string         `json:"model"`
+	Messages            []chatMessage  `json:"messages"`
+	Temperature         *float64       `json:"temperature,omitempty"`
+	ReasoningEffort     string         `json:"reasoning_effort,omitempty"`
+	MaxCompletionTokens int            `json:"max_completion_tokens,omitempty"`
+	ResponseFormat      map[string]any `json:"response_format,omitempty"`
 }
 
 type chatResponse struct {
@@ -316,9 +318,16 @@ Konteks keuangan pengguna (angka nyata dari backend): ` + cctx.Financial
 
 	body := chatRequest{
 		Model:          c.Model,
-		Temperature:    0.1,
 		Messages:       buildMessages(system, cctx.History, text),
 		ResponseFormat: map[string]any{"type": "json_object"},
+	}
+	switch {
+	case c.Model == "gpt-6.2-sol":
+		body.ReasoningEffort = "low"
+		body.MaxCompletionTokens = 2048
+	case !strings.HasPrefix(c.Model, "gpt-6.2-"):
+		temperature := 0.1
+		body.Temperature = &temperature
 	}
 	raw, err := c.postChat(ctx, body)
 	if err != nil {
