@@ -18,6 +18,7 @@ import (
 // needs no model key or database; the separately gated live model eval is in
 // eval_live_test.go.
 const evalCasesPath = "../../../../docs/eval/ai-cases.jsonl"
+const realUserEvalCasesPath = "../../../../docs/eval/ai-real-questions.jsonl"
 
 // minEvalAccuracy is the initial go/no-go threshold for the deterministic
 // parser and the default live model eval threshold (see docs/eval/hasil.md).
@@ -98,8 +99,12 @@ func evaluate(input string, now time.Time, loc *time.Location) actualResult {
 }
 
 func loadEvalCases(t *testing.T) []evalCase {
+	return loadEvalCasesFrom(t, evalCasesPath)
+}
+
+func loadEvalCasesFrom(t *testing.T, path string) []evalCase {
 	t.Helper()
-	file, err := os.Open(filepath.Clean(evalCasesPath))
+	file, err := os.Open(filepath.Clean(path))
 	if err != nil {
 		t.Fatalf("open eval set: %v", err)
 	}
@@ -158,6 +163,21 @@ func TestEvalSetCoversPlannedCategories(t *testing.T) {
 		}
 	}
 	t.Logf("eval set: %d cases across %d categories", len(cases), len(byCategory))
+}
+
+func TestRealUserQuestionEvalSet(t *testing.T) {
+	cases := loadEvalCasesFrom(t, realUserEvalCasesPath)
+	if len(cases) < 5 {
+		t.Fatalf("real-user eval has %d cases, want at least 5", len(cases))
+	}
+	for _, eval := range cases {
+		if eval.Kategori != "pertanyaan_pengguna" {
+			t.Errorf("%s: category = %q, want pertanyaan_pengguna", eval.ID, eval.Kategori)
+		}
+		if strings.TrimSpace(eval.Input) == "" || len(eval.Ekspektasi) == 0 {
+			t.Errorf("%s: input and expectation are required", eval.ID)
+		}
+	}
 }
 
 // TestEvalDeterministicAccuracy runs every case through the local parser and

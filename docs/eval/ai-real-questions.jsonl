@@ -1,0 +1,5 @@
+{"id":"user-analytics-growth","kategori":"pertanyaan_pengguna","input":"Mengapa pengeluaran bulan ini meningkat?","ekspektasi":{"kind":"spending_comparison","period":"this_month"},"catatan":"Pertanyaan pengguna tentang penyebab kenaikan pengeluaran"}
+{"id":"user-unpaid-invoice","kategori":"pertanyaan_pengguna","input":"Invoice mana yang belum dibayar?","ekspektasi":{"kind":"unpaid_invoices"},"catatan":"Pertanyaan pengguna tentang invoice yang belum lunas"}
+{"id":"user-bank-reconciliation","kategori":"pertanyaan_pengguna","input":"Transaksi mana yang belum cocok dengan mutasi bank?","ekspektasi":{"kind":"consultation"},"catatan":"Pertanyaan pengguna tentang kemampuan rekonsiliasi yang belum didukung"}
+{"id":"user-cash-flow-forecast","kategori":"pertanyaan_pengguna","input":"Berapa estimasi cash flow bulan depan?","ekspektasi":{"kind":"cash_flow_forecast","period":"next_month"},"catatan":"Pertanyaan pengguna tentang proyeksi arus kas"}
+{"id":"user-budget-status","kategori":"pertanyaan_pengguna","input":"Pengeluaran mana yang tidak sesuai anggaran?","ekspektasi":{"kind":"budget_status"},"catatan":"Pertanyaan pengguna tentang pengeluaran yang melampaui budget"}
