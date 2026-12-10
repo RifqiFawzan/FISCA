@@ -4,6 +4,126 @@
  */
 
 export interface paths {
+    "/api/v1/subscriptions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Daftar langganan pengguna */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Daftar langganan */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            data: components["schemas"]["Subscription"][];
+                            meta: components["schemas"]["Meta"];
+                        };
+                    };
+                };
+            };
+        };
+        put?: never;
+        /** Tambah langganan */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["SubscriptionInput"];
+                };
+            };
+            responses: {
+                201: components["responses"]["SubscriptionResponse"];
+                422: components["responses"]["ValidationError"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/subscriptions/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Hapus langganan */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Dihapus */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            data?: {
+                                deleted?: boolean;
+                            };
+                            meta?: components["schemas"]["Meta"];
+                        };
+                    };
+                };
+            };
+        };
+        options?: never;
+        head?: never;
+        /** Ganti rincian langganan */
+        patch: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["SubscriptionInput"];
+                };
+            };
+            responses: {
+                200: components["responses"]["SubscriptionResponse"];
+                422: components["responses"]["ValidationError"];
+            };
+        };
+        trace?: never;
+    };
     "/health": {
         parameters: {
             query?: never;
@@ -2159,6 +2279,20 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        SubscriptionInput: {
+            name: string;
+            /** Format: int64 */
+            amount: number;
+            /** Format: date */
+            dueDate: string;
+            /** @enum {string} */
+            cycle: "monthly" | "yearly" | "once";
+            notes: string;
+        };
+        Subscription: components["schemas"]["SubscriptionInput"] & {
+            /** Format: uuid */
+            id: string;
+        };
         /**
          * @description Kode error baku (plan.md §7.1)
          * @enum {string}
@@ -2311,7 +2445,7 @@ export interface components {
         };
         Warning: {
             /** @enum {string} */
-            type: "BUDGET_WARNING" | "BUDGET_EXCEEDED";
+            type: "BUDGET_WARNING" | "BUDGET_EXCEEDED" | "LEARNED_CATEGORY";
             message: string;
             /** Format: uuid */
             budgetId?: string;
@@ -2473,6 +2607,19 @@ export interface components {
             topCategories: components["schemas"]["CategorySpend"][];
             monthlyTrend: components["schemas"]["MonthlyTotal"][];
             budget: components["schemas"]["Budget"] | null;
+            weeklySpendingPlan?: components["schemas"]["WeeklySpendingPlan"];
+        };
+        WeeklySpendingPlan: {
+            days: number;
+            daysRemainingInMonth: number;
+            /** Format: int64 */
+            budgetRemaining: number;
+            /** Format: int64 */
+            reservedPayables: number;
+            /** Format: int64 */
+            suggestedTotal: number;
+            /** Format: int64 */
+            suggestedDaily: number;
         };
         FinancialSummary: {
             period: components["schemas"]["Period"];
@@ -2944,6 +3091,18 @@ export interface components {
         };
     };
     responses: {
+        /** @description Langganan */
+        SubscriptionResponse: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": {
+                    data: components["schemas"]["Subscription"];
+                    meta: components["schemas"]["Meta"];
+                };
+            };
+        };
         /** @description Token tidak ada atau tidak valid (UNAUTHORIZED) */
         Unauthorized: {
             headers: {

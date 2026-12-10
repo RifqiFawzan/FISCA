@@ -98,3 +98,35 @@ WHERE id = sqlc.arg('id')
   AND user_id = sqlc.arg('user_id')
   AND status = 'active'
 RETURNING *;
+
+-- name: ListUserCategoryCorrections :many
+-- User-approved category corrections, learned from transaction update audits.
+-- Only rows where a user explicitly changed the category are considered; the
+-- join to the live transaction and category guarantees the suggestion still
+-- points at an active transaction and a non-archived, matching-kind category.
+SELECT
+    t.description   AS description,
+    t.type          AS type,
+    c.id            AS category_id,
+    c.name          AS category_name
+FROM audit_logs al
+JOIN transactions t
+    ON t.id = al.entity_id
+   AND t.user_id = al.user_id
+   AND t.status = 'active'
+   AND t.category_id IS NOT NULL
+JOIN categories c
+    ON c.id = t.category_id
+   AND c.user_id = al.user_id
+   AND c.archived_at IS NULL
+   AND c.kind = t.type
+WHERE al.user_id = sqlc.arg('user_id')
+  AND al.actor = 'user'
+  AND al.entity_type = 'transaction'
+  AND al.action = 'update'
+   AND al.before IS NOT NULL
+   AND al.after IS NOT NULL
+   AND al.before->>'category_id' IS DISTINCT FROM al.after->>'category_id'
+   AND al.after->>'category_id' = t.category_id::text
+ORDER BY al.created_at DESC
+LIMIT sqlc.arg('limit')::int;

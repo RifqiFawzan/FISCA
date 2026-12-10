@@ -244,6 +244,48 @@ func TestIsSpeculativeQuestion(t *testing.T) {
 	}
 }
 
+func TestIsUpcomingSpendingAdvice(t *testing.T) {
+	tests := []struct {
+		text string
+		want bool
+	}{
+		{"beri saya saran pengeluaran untuk 7 hari ke depan", true},
+		{"batas belanja seminggu mendatang berapa", true},
+		{"pengeluaran 7 hari terakhir", false},
+		{"saran pengeluaran bulan depan", false},
+	}
+	for _, test := range tests {
+		if got := isUpcomingSpendingAdvice(test.text); got != test.want {
+			t.Errorf("isUpcomingSpendingAdvice(%q) = %v, want %v", test.text, got, test.want)
+		}
+	}
+}
+
+func TestWeeklySpendingAllowance(t *testing.T) {
+	tests := []struct {
+		name        string
+		remaining   int64
+		reserved    int64
+		daysLeft    int
+		daysCovered int
+		wantTotal   int64
+		wantDaily   int64
+	}{
+		{name: "reserve bills before dividing remaining budget", remaining: 1_000_000, reserved: 300_000, daysLeft: 20, daysCovered: 7, wantTotal: 245_000, wantDaily: 35_000},
+		{name: "commitments exceed remaining budget", remaining: 200_000, reserved: 300_000, daysLeft: 20, daysCovered: 7, wantTotal: 0, wantDaily: 0},
+		{name: "month ends within seven days", remaining: 600_000, reserved: 100_000, daysLeft: 5, daysCovered: 7, wantTotal: 500_000, wantDaily: 100_000},
+		{name: "no budget remaining", remaining: 0, reserved: 0, daysLeft: 20, daysCovered: 7, wantTotal: 0, wantDaily: 0},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			total, daily := weeklySpendingAllowance(test.remaining, test.reserved, test.daysLeft, test.daysCovered)
+			if total != test.wantTotal || daily != test.wantDaily {
+				t.Errorf("weeklySpendingAllowance() = (%d, %d), want (%d, %d)", total, daily, test.wantTotal, test.wantDaily)
+			}
+		})
+	}
+}
+
 // The model's amount wins once it names one; the raw text only fills the gap
 // when the model returned 0.
 func TestResolveCreateAmount(t *testing.T) {

@@ -31,6 +31,58 @@ tags:
 security:
   - bearerAuth: []
 paths:
+  /api/v1/subscriptions:
+    get:
+      summary: Daftar langganan pengguna
+      responses:
+        '200':
+          description: Daftar langganan
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data: {type: array, items: {$ref: '#/components/schemas/Subscription'}}
+                  meta: {$ref: '#/components/schemas/Meta'}
+    post:
+      summary: Tambah langganan
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SubscriptionInput'}
+      responses:
+        '201': {$ref: '#/components/responses/SubscriptionResponse'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+  /api/v1/subscriptions/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    patch:
+      summary: Ganti rincian langganan
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SubscriptionInput'}
+      responses:
+        '200': {$ref: '#/components/responses/SubscriptionResponse'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+    delete:
+      summary: Hapus langganan
+      responses:
+        '200':
+          description: Dihapus
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      deleted: {type: boolean}
+                  meta: {$ref: '#/components/schemas/Meta'}
   /health:
     get:
       tags: [system]
@@ -1307,6 +1359,16 @@ components:
       schema: {type: string, format: uuid}
 
   responses:
+    SubscriptionResponse:
+      description: Langganan
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data, meta]
+            properties:
+              data: {$ref: '#/components/schemas/Subscription'}
+              meta: {$ref: '#/components/schemas/Meta'}
     Unauthorized:
       description: Token tidak ada atau tidak valid (UNAUTHORIZED)
       content:
@@ -1329,6 +1391,22 @@ components:
           schema: {$ref: '#/components/schemas/ErrorResponse'}
 
   schemas:
+    SubscriptionInput:
+      type: object
+      required: [name, amount, dueDate, cycle, notes]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 150}
+        amount: {type: integer, format: int64, minimum: 1}
+        dueDate: {type: string, format: date}
+        cycle: {type: string, enum: [monthly, yearly, once]}
+        notes: {type: string, maxLength: 1000}
+    Subscription:
+      allOf:
+        - {$ref: '#/components/schemas/SubscriptionInput'}
+        - type: object
+          required: [id]
+          properties:
+            id: {type: string, format: uuid}
     ErrorCode:
       type: string
       description: Kode error baku (plan.md §7.1)
@@ -1526,7 +1604,7 @@ components:
       type: object
       required: [type, message]
       properties:
-        type: {type: string, enum: [BUDGET_WARNING, BUDGET_EXCEEDED]}
+        type: {type: string, enum: [BUDGET_WARNING, BUDGET_EXCEEDED, LEARNED_CATEGORY]}
         message: {type: string}
         budgetId: {type: string, format: uuid}
         categoryId: {type: string, format: uuid}
@@ -1725,6 +1803,20 @@ components:
           oneOf:
             - $ref: '#/components/schemas/Budget'
             - type: 'null'
+        weeklySpendingPlan:
+          $ref: '#/components/schemas/WeeklySpendingPlan'
+      additionalProperties: false
+
+    WeeklySpendingPlan:
+      type: object
+      required: [days, daysRemainingInMonth, budgetRemaining, reservedPayables, suggestedTotal, suggestedDaily]
+      properties:
+        days: {type: integer}
+        daysRemainingInMonth: {type: integer}
+        budgetRemaining: {type: integer, format: int64}
+        reservedPayables: {type: integer, format: int64}
+        suggestedTotal: {type: integer, format: int64}
+        suggestedDaily: {type: integer, format: int64}
       additionalProperties: false
 
     FinancialSummary:

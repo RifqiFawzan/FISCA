@@ -179,6 +179,7 @@ export function InvoicesView() {
           </Button>
         }
       />
+      <Link href="/subscriptions" className="inline-flex min-h-11 items-center text-sm font-semibold text-primary underline underline-offset-4">Kelola langganan AI dan layanan lainnya</Link>
 
       {notice ? <Alert tone="success">{notice}</Alert> : null}
       {action.error ? <Alert tone="error">{action.error}</Alert> : null}

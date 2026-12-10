@@ -67,6 +67,18 @@ export function HomeView() {
 
   const data = dashboard.data;
   const totalBalance = (data?.accounts ?? []).reduce((sum, a) => sum + a.balance, 0);
+  const budget = data?.budget;
+  const exceededBudgetCategories = budget?.categories.filter((category) => category.status === "exceeded") ?? [];
+  const nearingBudgetCategories = budget?.categories.filter((category) => category.status === "warning") ?? [];
+  const overallBudgetExceeded = Boolean(budget && budget.percent >= 1);
+  const budgetExceeded = overallBudgetExceeded || exceededBudgetCategories.length > 0;
+  const budgetNeedsAttention =
+    budgetExceeded ||
+    Boolean(budget && budget.percent >= 0.8) ||
+    nearingBudgetCategories.length > 0;
+  const attentionCategoryNames = [...exceededBudgetCategories, ...nearingBudgetCategories]
+    .slice(0, 3)
+    .map((category) => category.name);
   const goalList = savings.data ?? [];
   const totalSaved = goalList.reduce((sum, goal) => sum + goal.saved, 0);
   const totalTarget = goalList.reduce((sum, goal) => sum + goal.targetAmount, 0);
@@ -263,11 +275,65 @@ export function HomeView() {
                         label="Persentase budget terpakai"
                       />
                       <p className="text-xs text-muted">
-                        {(data.budget.percent * 100).toFixed(0)}% dari limit terpakai.
-                        {data.budget.percent >= 0.8
-                          ? " Perhatikan pengeluaran Anda."
-                          : " Masih terkendali."}
+                        {(data.budget.percent * 100).toFixed(0)}% dari limit total terpakai.
                       </p>
+                      {budgetNeedsAttention ? (
+                        <Alert
+                          tone={budgetExceeded ? "error" : "warning"}
+                          title={
+                            overallBudgetExceeded
+                              ? "Budget total melewati batas"
+                              : exceededBudgetCategories.length > 0
+                                ? "Kategori melewati limit"
+                                : "Budget mendekati batas"
+                          }
+                        >
+                          {overallBudgetExceeded
+                            ? `Sisa budget ${formatIDR(data.budget.remaining)}. Kurangi pengeluaran fleksibel.`
+                            : exceededBudgetCategories.length > 0
+                              ? `Sisa budget total ${formatIDR(data.budget.remaining)}. Tinjau kategori yang melewati limit.`
+                            : `Sisa budget ${formatIDR(data.budget.remaining)}. Tinjau pengeluaran sebelum menambah belanja.`}
+                          {attentionCategoryNames.length > 0
+                            ? ` Periksa juga: ${attentionCategoryNames.join(", ")}.`
+                            : ""}
+                        </Alert>
+                      ) : (
+                        <p className="text-xs text-muted">Budget total masih di bawah ambang peringatan 80%.</p>
+                      )}
+                      {data.weeklySpendingPlan ? (
+                        <div className="space-y-2 border-t border-line pt-3">
+                          <div className="flex items-start justify-between gap-3">
+                            <div>
+                              <p className="text-sm font-semibold">
+                                Pagu {data.weeklySpendingPlan.days} hari
+                              </p>
+                              <p className="text-xs text-muted">
+                                Rencana belanja hingga akhir periode budget
+                              </p>
+                            </div>
+                            <p className="financial shrink-0 text-lg font-bold">
+                              {formatIDR(data.weeklySpendingPlan.suggestedTotal)}
+                            </p>
+                          </div>
+                          <div className="flex flex-wrap justify-between gap-x-3 gap-y-1 text-xs text-muted">
+                            <span>
+                              Sekitar {formatIDR(data.weeklySpendingPlan.suggestedDaily)} per hari
+                            </span>
+                            <span>
+                              {formatIDR(data.weeklySpendingPlan.reservedPayables)} disisihkan untuk tagihan bulan ini
+                            </span>
+                          </div>
+                          <p className="text-xs leading-5 text-muted">
+                            Perkiraan dibagi rata dari sisa budget {formatIDR(data.weeklySpendingPlan.budgetRemaining)}.
+                            Ini batas rencana, bukan target untuk dihabiskan.
+                          </p>
+                        </div>
+                      ) : null}
+                      {data.budget && period === "this_month" && !data.weeklySpendingPlan ? (
+                        <Alert tone="info" title="Pagu mingguan belum tersedia">
+                          Data tagihan belum bisa dimuat. Coba muat ulang Beranda.
+                        </Alert>
+                      ) : null}
                     </div>
                   ) : (
                     <div className="flex flex-col items-start gap-3 py-2">
@@ -632,7 +698,7 @@ function LoadingSkeleton() {
     <div className="space-y-4">
       <Skeleton className="h-44" />
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <Skeleton className="h-40" />
+        <Skeleton className="h-56" />
         <Skeleton className="h-40" />
       </div>
       <Skeleton className="h-56" />

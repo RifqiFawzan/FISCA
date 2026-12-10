@@ -232,7 +232,16 @@ export type CreateTransactionResult = Schema["CreateTransactionResult"];
 // Endpoints
 // ---------------------------------------------------------------------------
 
+export type Subscription = components["schemas"]["Subscription"];
+export type SubscriptionInput = components["schemas"]["SubscriptionInput"];
+
 export const api = {
+  subscriptions: {
+    list: () => request<Subscription[]>("/subscriptions"),
+    create: (body: SubscriptionInput) => request<Subscription>("/subscriptions", { method: "POST", body }),
+    update: (id: string, body: SubscriptionInput) => request<Subscription>(`/subscriptions/${encodeURIComponent(id)}`, { method: "PATCH", body }),
+    remove: (id: string) => request<{ deleted: boolean }>(`/subscriptions/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  },
   me: {
     get: () => request<User>("/me"),
     update: (body: {

@@ -174,11 +174,27 @@ func (s *Service) createMultiple(
 	created := make([]TransactionDTO, 0, len(segments))
 	warnings := make([]Warning, 0, 2)
 
+	// One lookup for the whole batch: history hints apply only where neither the
+	// model nor the text resolved a category.
+	learned, learnErr := s.listLearnedCategoryCorrections(ctx, q, userID)
+	if learnErr != nil {
+		learned = nil
+	}
+
 	for i := range segments {
 		segment := &segments[i]
-		if segment.input.CategoryID == nil && !segment.categoryFromAI {
-			if id := matchCategoryID(categories, segment.input.Type, segment.phrase); id != "" {
-				segment.input.CategoryID = &id
+		if segment.input.CategoryID == nil {
+			if !segment.categoryFromAI {
+				if id := matchCategoryID(categories, segment.input.Type, segment.phrase); id != "" {
+					segment.input.CategoryID = &id
+				}
+			}
+			if segment.input.CategoryID == nil {
+				if suggestion := suggestLearnedCategory(learned, segment.input.Type, segment.input.Description); suggestion != nil {
+					id := suggestion.CategoryID
+					segment.input.CategoryID = &id
+					warnings = append(warnings, learnedCategoryWarning(suggestion.CategoryName))
+				}
 			}
 		}
 		tx, txWarnings, err := s.CreateTransaction(ctx, q, userID, segment.input, wc)

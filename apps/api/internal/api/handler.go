@@ -75,6 +75,10 @@ func (h *Handler) Register(v1 *gin.RouterGroup) {
 	v1.PATCH("/invoices/:id", h.updateInvoice)
 	v1.POST("/invoices/:id/pay", h.payInvoice)
 	v1.DELETE("/invoices/:id", h.archiveInvoice)
+	v1.GET("/subscriptions", h.listSubscriptions)
+	v1.POST("/subscriptions", h.createSubscription)
+	v1.PATCH("/subscriptions/:id", h.updateSubscription)
+	v1.DELETE("/subscriptions/:id", h.deleteSubscription)
 
 	v1.GET("/savings-goals", h.listSavingsGoals)
 	v1.POST("/savings-goals", h.createSavingsGoal)

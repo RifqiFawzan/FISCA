@@ -30,13 +30,14 @@ type MonthlyTotalDTO struct {
 
 // DashboardDTO is the single round-trip payload for Home.
 type DashboardDTO struct {
-	Period             PeriodDTO          `json:"period"`
-	Summary            SummaryDTO         `json:"summary"`
-	Accounts           []AccountDTO       `json:"accounts"`
-	RecentTransactions []TransactionDTO   `json:"recentTransactions"`
-	TopCategories      []CategorySpendDTO `json:"topCategories"`
-	MonthlyTrend       []MonthlyTotalDTO  `json:"monthlyTrend"`
-	Budget             *BudgetDTO         `json:"budget"`
+	Period             PeriodDTO              `json:"period"`
+	Summary            SummaryDTO             `json:"summary"`
+	Accounts           []AccountDTO           `json:"accounts"`
+	RecentTransactions []TransactionDTO       `json:"recentTransactions"`
+	TopCategories      []CategorySpendDTO     `json:"topCategories"`
+	MonthlyTrend       []MonthlyTotalDTO      `json:"monthlyTrend"`
+	Budget             *BudgetDTO             `json:"budget"`
+	WeeklySpendingPlan *WeeklySpendingPlanDTO `json:"weeklySpendingPlan,omitempty"`
 }
 
 // FinancialSummaryDTO is the reports header payload.
@@ -144,7 +145,10 @@ func (s *Service) Dashboard(ctx context.Context, q *generated.Queries, userID uu
 		categories []CategorySpendDTO
 		trend      []MonthlyTotalDTO
 		budget     *BudgetDTO
+		invoices   []InvoiceDTO
+		invoicesOK bool
 	)
+	currentMonth := r.Key == period.CurrentMonth(loc, s.Now()).Key
 
 	if err := s.runParallel(ctx, q,
 		func(gctx context.Context) error {
@@ -192,12 +196,30 @@ func (s *Service) Dashboard(ctx context.Context, q *generated.Queries, userID uu
 			budget, err = s.budgetForPeriod(gctx, q, userID, r)
 			return err
 		},
+		func(gctx context.Context) error {
+			if !currentMonth {
+				return nil
+			}
+			var err error
+			invoices, err = s.ListInvoices(gctx, q, userID, ListInvoicesInput{
+				Direction: "payable",
+				Status:    "unpaid",
+				Limit:     100,
+			})
+			invoicesOK = err == nil
+			return nil
+		},
 	); err != nil {
 		return DashboardDTO{}, err
 	}
 
 	if len(categories) > 6 {
 		categories = categories[:6]
+	}
+
+	var weeklyPlan *WeeklySpendingPlanDTO
+	if currentMonth && invoicesOK {
+		weeklyPlan = buildWeeklySpendingPlan(budget, invoices, s.Now(), loc)
 	}
 
 	return DashboardDTO{
@@ -208,6 +230,7 @@ func (s *Service) Dashboard(ctx context.Context, q *generated.Queries, userID uu
 		TopCategories:      categories,
 		MonthlyTrend:       trend,
 		Budget:             budget,
+		WeeklySpendingPlan: weeklyPlan,
 	}, nil
 }
 

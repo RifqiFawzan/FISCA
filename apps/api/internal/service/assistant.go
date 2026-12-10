@@ -159,7 +159,12 @@ func (s *Service) HandleMessage(ctx context.Context, q *generated.Queries, userI
 	if corr.match {
 		trace = []string{"correction"}
 	} else if !draftPending {
-		intent, trace, groundingContext = s.interpretWithContextFallback(ctx, readQ, userID, convID, text)
+		if isUpcomingSpendingAdvice(text) {
+			intent = ai.Intent{Kind: "weekly_spending_advice"}
+			trace = []string{"intent", "weekly_spending_advice"}
+		} else {
+			intent, trace, groundingContext = s.interpretWithContextFallback(ctx, readQ, userID, convID, text)
+		}
 	}
 
 	var out AssistantResponse
@@ -727,6 +732,8 @@ func (s *Service) routeIntent(
 		}, nil
 	case "budget_status":
 		return s.handleBudgetStatus(ctx, readQ, userID, periodRaw)
+	case "weekly_spending_advice":
+		return s.handleWeeklySpendingAdvice(ctx, readQ, userID)
 	case "proposal":
 		return s.handleBudgetProposal(ctx, q, userID, text, intent, periodRaw, wc)
 	case "balance":
@@ -1176,6 +1183,66 @@ func (s *Service) handleBudgetStatus(ctx context.Context, q *generated.Queries, 
 	}, nil
 }
 
+func (s *Service) handleWeeklySpendingAdvice(ctx context.Context, q *generated.Queries, userID uuid.UUID) (string, Card, error) {
+	dashboard, err := s.Dashboard(ctx, q, userID, "this_month")
+	if err != nil {
+		return "", Card{}, err
+	}
+	if dashboard.Budget == nil {
+		reply := fmt.Sprintf(
+			"Belum ada budget aktif untuk bulan ini, jadi aku belum bisa menentukan batas belanja 7 hari yang aman. Pengeluaran tercatat bulan ini Rp%s. Buat budget bulanan dulu agar sarannya punya batas yang jelas.",
+			formatRupiahPlain(dashboard.Summary.Expense),
+		)
+		return reply, Card{Type: "recommendation", Title: "Perlu budget bulanan", Body: reply}, nil
+	}
+	plan := dashboard.WeeklySpendingPlan
+	if plan == nil {
+		reply := "Data tagihan belum bisa dimuat, jadi aku belum bisa menghitung pagu belanja dengan aman. Coba lagi sebentar."
+		return reply, Card{Type: "recommendation", Title: "Pagu belum tersedia", Body: reply}, nil
+	}
+	window := "7 hari ke depan"
+	if plan.Days < 7 {
+		window = fmt.Sprintf("%d hari tersisa bulan ini", plan.Days)
+	}
+	reply := fmt.Sprintf(
+		"Untuk %s, pagu belanja yang disarankan sekitar Rp%s total, atau Rp%s per hari. Hitungan memakai sisa budget Rp%s, menyisihkan Rp%s untuk tagihan belum lunas yang jatuh tempo bulan ini, lalu membagi sisa ke %d hari kalender. Ini batas perencanaan, bukan kewajiban untuk menghabiskan seluruhnya.",
+		window,
+		formatRupiahPlain(plan.SuggestedTotal),
+		formatRupiahPlain(plan.SuggestedDaily),
+		formatRupiahPlain(plan.BudgetRemaining),
+		formatRupiahPlain(plan.ReservedPayables),
+		plan.DaysRemainingInMonth,
+	)
+	if len(dashboard.TopCategories) > 0 {
+		top := dashboard.TopCategories[0]
+		reply += fmt.Sprintf(" Pengeluaran terbesar bulan ini ada di %s sebesar Rp%s; cek kebutuhan sebelum menambah belanja di kategori itu.",
+			top.Name, formatRupiahPlain(top.Total))
+	}
+	return reply, Card{
+		Type:     "recommendation",
+		Title:    fmt.Sprintf("Pagu belanja %d hari", plan.Days),
+		Body:     reply,
+		Amount:   plan.SuggestedTotal,
+		Currency: "IDR",
+	}, nil
+}
+
+func isUpcomingSpendingAdvice(text string) bool {
+	lower := strings.ToLower(text)
+	hasWindow := strings.Contains(lower, "7 hari") ||
+		strings.Contains(lower, "tujuh hari") ||
+		strings.Contains(lower, "seminggu") ||
+		strings.Contains(lower, "satu minggu") ||
+		strings.Contains(lower, "sepekan")
+	hasFuture := strings.Contains(lower, "ke depan") ||
+		strings.Contains(lower, "kedepan") ||
+		strings.Contains(lower, "mendatang") ||
+		strings.Contains(lower, "selanjutnya")
+	hasSpending := strings.Contains(lower, "pengeluaran") ||
+		strings.Contains(lower, "belanja")
+	return hasWindow && hasFuture && hasSpending
+}
+
 func (s *Service) handleCreate(ctx context.Context, q *generated.Queries, userID uuid.UUID, conversationID pgtype.UUID, text string, intent ai.Intent, source string, wc WriteContext) (string, Card, error) {
 	// Deterministic guard: a question or hypothetical never writes money, even
 	// when the model misclassifies it as create_transaction (PRD §22.3).
@@ -1366,6 +1433,7 @@ func (s *Service) handleCreate(ctx context.Context, q *generated.Queries, userID
 			fmt.Sprintf("Aku belum yakin dengan maksudmu. Catat %s sebesar Rp%s? Balas \"ya\" untuk menyimpan.", input.Description, formatRupiahPlain(input.Amount)))
 	}
 
+	learnedWarning := s.applyLearnedCategorySuggestion(ctx, q, userID, &input)
 	tx, warnings, err := s.CreateTransaction(ctx, q, userID, input, wc)
 	if err != nil {
 		var domain *Error
@@ -1376,6 +1444,9 @@ func (s *Service) handleCreate(ctx context.Context, q *generated.Queries, userID
 			}
 		}
 		return "", Card{}, err
+	}
+	if learnedWarning != nil {
+		warnings = append([]Warning{*learnedWarning}, warnings...)
 	}
 
 	title := "Tercatat: " + tx.Description
@@ -1937,9 +2008,13 @@ func (s *Service) tryResolveDraft(
 		}, true, nil
 	}
 
+	learnedWarning := s.applyLearnedCategorySuggestion(ctx, q, userID, &payload)
 	tx, warnings, err := s.CreateTransaction(ctx, q, userID, payload, wc)
 	if err != nil {
 		return "", Card{}, true, err
+	}
+	if learnedWarning != nil {
+		warnings = append([]Warning{*learnedWarning}, warnings...)
 	}
 	if err := q.ResolveDraft(ctx, generated.ResolveDraftParams{
 		ID:     draft.ID,
@@ -1963,6 +2038,9 @@ func (s *Service) tryResolveDraft(
 }
 
 func draftStartsNewTopic(text string) bool {
+	if isUpcomingSpendingAdvice(text) {
+		return true
+	}
 	lower := strings.ToLower(text)
 	for _, marker := range []string{
 		"berapa", "cari", "riwayat", "budget", "anggaran", "ringkasan", "total",
