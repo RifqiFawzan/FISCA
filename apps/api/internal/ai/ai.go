@@ -152,6 +152,7 @@ type Context struct {
 	Categories []string
 	Accounts   []string
 	Today      time.Time
+	Timezone   string
 	Financial  string
 	History    []HistoryEntry
 }
@@ -223,16 +224,30 @@ type chatRequest struct {
 	ResponseFormat      map[string]any `json:"response_format,omitempty"`
 }
 
+type chatError struct {
+	Message string `json:"message"`
+	Type    string `json:"type"`
+}
+
 type chatResponse struct {
 	Choices []struct {
 		Message struct {
 			Content string `json:"content"`
 		} `json:"message"`
 	} `json:"choices"`
-	Error *struct {
-		Message string `json:"message"`
-		Type    string `json:"type"`
-	} `json:"error"`
+	Error *chatError `json:"error"`
+}
+
+func modelCompletionParams(model string, defaultTemp float64) (temperature *float64, reasoningEffort string, maxCompletionTokens int) {
+	switch {
+	case model == "gpt-6.2-sol":
+		return nil, "low", 2048
+	case !strings.HasPrefix(model, "gpt-6.2-"):
+		t := defaultTemp
+		return &t, "", 0
+	default:
+		return nil, "", 0
+	}
 }
 
 // ExtractIntent asks the model for a JSON intent.
@@ -249,6 +264,10 @@ func (c *Client) ExtractIntent(ctx context.Context, text string, cctx Context) (
 	if len(cctx.Accounts) > 0 {
 		accountList = strings.Join(cctx.Accounts, ", ")
 	}
+	tz := strings.TrimSpace(cctx.Timezone)
+	if tz == "" {
+		tz = "Asia/Jakarta"
+	}
 
 	// System prompt mengikuti Ai_intent.md (identitas, klasifikasi A-I,
 	// aturan pencatatan, konsultasi/analisis berbasis data, keamanan, gaya).
@@ -262,7 +281,7 @@ func (c *Client) ExtractIntent(ctx context.Context, text string, cctx Context) (
   "categoryName":"",
   "items":[{"type":"income|expense","amount":0,"description":"","categoryName":""}],
   "accountName":"",
- "period":"today|this_month|last_month|next_month|Nd (rentang N hari terakhir, contoh2 hari ->2d,7 hari ->7d)|this_year|YYYY-MM|YYYY-MM-DD|",
+ "period":"today|this_month|last_month|next_month|Nd (rentang N hari terakhir, contoh2 hari ->2d,7 hari ->7d)|this_year|YYYY-MM|YYYY-MM-DD|YYYY-MM-DD..YYYY-MM-DD|",
  "query":"",
  "answer":"",
  "withCard":true|false,
@@ -274,7 +293,7 @@ Klasifikasi pesan (kind):
 - Untuk kind create_transaction, "type" hanya boleh "income" atau "expense"; "transfer" hanya untuk satu transaksi dengan akun asal dan tujuan. "payable" dan "receivable" hanya boleh dipakai untuk kind unpaid_invoices.
 - spending_summary = "berapa/total/ringkasan" pemasukan atau pengeluaran, termasuk "analisis keuangan/pengeluaran/bulanku" dan permintaan data ringkas lain.
 - spending_comparison = pertanyaan "mengapa/kenapa pengeluaran naik/meningkat/turun/berubah" dibanding periode sebelumnya atau membandingkan pengeluaran antar periode.
-- Pertanyaan harian ("berapa pengeluaran hari ini") -> spending_summary dengan period "today"; JANGAN mengganti dengan 7d, 30d, atau bulan ini.
+- Pertanyaan harian ("berapa pengeluaran hari ini", "kemarin", "kemarin lusa") -> spending_summary dengan period "today" atau tanggal persis YYYY-MM-DD; JANGAN mengganti "kemarin" atau "kemarin lusa" dengan "7d", "30d", atau bulan ini.
 - Rentang "N hari" ("pengeluaran 2 hari", "pengeluaran 5 hari terakhir") -> spending_summary dengan period "Nd" sesuai angka ("2d", "5d"); JANGAN mengganti dengan 7d atau 30d. Label periode dihitung backend dari angka itu.
 - largest_transactions = "paling besar/termahal/terbesar".
 - unusual_spending = mencari pengeluaran menyimpang/anomali.
@@ -310,24 +329,20 @@ Aturan wajib:
 - Beberapa pesan terakhir percakapan (termasuk ringkasan statistik tersimpan dari server) bisa disertakan SEBELUM pesan pengguna untuk menjawab pertanyaan lanjutan. JANGAN mengarang angka di luar "Konteks keuangan pengguna" dan "[Data statistik tersimpan: ...]".
 - confidence = keyakinanmu atas klasifikasi (0.0-1.0; ragu ->0.0). rationale = satu kalimat jujur dalam Bahasa Indonesia.
 
-Hari ini: ` + cctx.Today.Format("2006-01-02") + `
+Hari ini: ` + cctx.Today.Format("2006-01-02") + ` (` + tz + `)
 
 Kategori pengguna: ` + categoryList + `
 Akun pengguna: ` + accountList + `
 Konteks keuangan pengguna (angka nyata dari backend): ` + cctx.Financial
 
+	temp, effort, maxTokens := modelCompletionParams(c.Model, 0.1)
 	body := chatRequest{
-		Model:          c.Model,
-		Messages:       buildMessages(system, cctx.History, text),
-		ResponseFormat: map[string]any{"type": "json_object"},
-	}
-	switch {
-	case c.Model == "gpt-6.2-sol":
-		body.ReasoningEffort = "low"
-		body.MaxCompletionTokens = 2048
-	case !strings.HasPrefix(c.Model, "gpt-6.2-"):
-		temperature := 0.1
-		body.Temperature = &temperature
+		Model:               c.Model,
+		Messages:            buildMessages(system, cctx.History, text),
+		Temperature:         temp,
+		ReasoningEffort:     effort,
+		MaxCompletionTokens: maxTokens,
+		ResponseFormat:      map[string]any{"type": "json_object"},
 	}
 	raw, err := c.postChat(ctx, body)
 	if err != nil {
@@ -423,6 +438,25 @@ func buildMessages(system string, history []HistoryEntry, text string) []chatMes
 }
 
 func (c *Client) postChat(ctx context.Context, body chatRequest) ([]byte, error) {
+	data, err := c.doChatCompletion(ctx, body)
+	if err != nil {
+		return nil, err
+	}
+	var parsed chatResponse
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		return nil, fmt.Errorf("parse chat response: %w", err)
+	}
+	if len(parsed.Choices) == 0 {
+		return nil, errors.New("ai returned no choices")
+	}
+	content := strings.TrimSpace(parsed.Choices[0].Message.Content)
+	content = strings.TrimPrefix(content, "```json")
+	content = strings.TrimPrefix(content, "```")
+	content = strings.TrimSuffix(content, "```")
+	return []byte(strings.TrimSpace(content)), nil
+}
+
+func (c *Client) doChatCompletion(ctx context.Context, body any) ([]byte, error) {
 	payload, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
@@ -451,23 +485,18 @@ func (c *Client) postChat(ctx context.Context, body chatRequest) ([]byte, error)
 		return nil, err
 	}
 
-	var parsed chatResponse
-	_ = json.Unmarshal(data, &parsed)
 	if resp.StatusCode >= 300 {
+		var parsed struct {
+			Error *chatError `json:"error"`
+		}
+		_ = json.Unmarshal(data, &parsed)
 		message := "ai provider error"
 		if parsed.Error != nil && parsed.Error.Message != "" {
 			message = parsed.Error.Message
 		}
 		return nil, fmt.Errorf("ai provider %d: %s", resp.StatusCode, message)
 	}
-	if len(parsed.Choices) == 0 {
-		return nil, errors.New("ai returned no choices")
-	}
-	content := strings.TrimSpace(parsed.Choices[0].Message.Content)
-	content = strings.TrimPrefix(content, "```json")
-	content = strings.TrimPrefix(content, "```")
-	content = strings.TrimSuffix(content, "```")
-	return []byte(strings.TrimSpace(content)), nil
+	return data, nil
 }
 
 // Transcribe sends audio to the transcription endpoint and returns the text.

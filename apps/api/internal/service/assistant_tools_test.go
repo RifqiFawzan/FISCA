@@ -1,0 +1,914 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/fisca-app/fisca/apps/api/internal/ai"
+	"github.com/fisca-app/fisca/apps/api/internal/infrastructure/database/generated"
+	"github.com/fisca-app/fisca/apps/api/internal/period"
+)
+
+type scriptedToolStep func(t *testing.T, req ai.ToolChatRequest) ai.ToolChatResponse
+
+type mockToolCaller struct {
+	t     *testing.T
+	steps []scriptedToolStep
+	calls int
+}
+
+func (m *mockToolCaller) Available() bool { return true }
+
+func (m *mockToolCaller) ChatWithTools(_ context.Context, req ai.ToolChatRequest) (ai.ToolChatResponse, error) {
+	if m.calls >= len(m.steps) {
+		m.t.Fatalf("unexpected ChatWithTools call #%d (only %d scripted)", m.calls+1, len(m.steps))
+	}
+	step := m.steps[m.calls]
+	m.calls++
+	return step(m.t, req), nil
+}
+
+type fakeReadToolStore struct {
+	categories   []CategoryDTO
+	summaryFn    func(r period.Range, dr period.DateRange, category *CategoryDTO) toolExpenseSummary
+	txFn         func(r period.Range, dr period.DateRange, category *CategoryDTO, limit int) []TransactionDTO
+	capturedLim  int
+	capturedCat  string
+	capturedSpan period.DateRange
+}
+
+func (f *fakeReadToolStore) ListCategories(_ context.Context) ([]CategoryDTO, error) {
+	return f.categories, nil
+}
+
+func (f *fakeReadToolStore) ExpenseSummary(_ context.Context, r period.Range, dr period.DateRange, category *CategoryDTO) (toolExpenseSummary, error) {
+	f.capturedSpan = dr
+	if category != nil {
+		f.capturedCat = category.Name
+	}
+	if f.summaryFn != nil {
+		return f.summaryFn(r, dr, category), nil
+	}
+	return toolExpenseSummary{Period: periodDTO(r)}, nil
+}
+
+func (f *fakeReadToolStore) ListTransactions(_ context.Context, r period.Range, dr period.DateRange, category *CategoryDTO, limit int) ([]TransactionDTO, error) {
+	f.capturedSpan = dr
+	f.capturedLim = limit
+	if category != nil {
+		f.capturedCat = category.Name
+	}
+	if f.txFn != nil {
+		return f.txFn(r, dr, category, limit), nil
+	}
+	return nil, nil
+}
+
+func toolCallResponse(id, name string, args any) ai.ToolChatResponse {
+	raw, _ := json.Marshal(args)
+	tc := ai.ToolCall{
+		ID:   id,
+		Type: "function",
+		Function: ai.ToolCallFunction{
+			Name:      name,
+			Arguments: string(raw),
+		},
+	}
+	return ai.ToolChatResponse{
+		Message: ai.ToolMessage{
+			Role:      "assistant",
+			ToolCalls: []ai.ToolCall{tc},
+		},
+		ToolCalls: []ai.ToolCall{tc},
+	}
+}
+
+func testWIBTime(year int, month time.Month, day, hour int) (time.Time, *time.Location) {
+	loc, err := time.LoadLocation("Asia/Jakarta")
+	if err != nil {
+		loc = period.Location("")
+	}
+	return time.Date(year, month, day, hour, 0, 0, 0, loc), loc
+}
+
+func defaultTestCategories() []CategoryDTO {
+	return []CategoryDTO{
+		{ID: "cat-makan", Name: "Makan", Kind: "expense"},
+		{ID: "cat-trans", Name: "Transportasi", Kind: "expense"},
+		{ID: "cat-gaji", Name: "Gaji", Kind: "income"},
+	}
+}
+
+func TestReadToolLoopKemarinRejectAndRetry(t *testing.T) {
+	now, loc := testWIBTime(2026, time.December, 10, 15)
+	store := &fakeReadToolStore{
+		categories: defaultTestCategories(),
+		summaryFn: func(r period.Range, dr period.DateRange, _ *CategoryDTO) toolExpenseSummary {
+			return toolExpenseSummary{
+				Period:  periodDTO(r),
+				Summary: SummaryDTO{Income: 0, Expense: 45000, Net: -45000},
+				Categories: []CategorySpendDTO{
+					{Name: "Makan", Total: 45000, Percent: 1.0},
+				},
+			}
+		},
+	}
+	caller := &mockToolCaller{
+		t: t,
+		steps: []scriptedToolStep{
+			func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+				return toolCallResponse("tc_1", "get_expense_summary", map[string]any{
+					"from": "2026-12-04",
+					"to":   "2026-12-10",
+				})
+			},
+			func(t *testing.T, req ai.ToolChatRequest) ai.ToolChatResponse {
+				last := req.Messages[len(req.Messages)-1]
+				if last.Role != "tool" || last.ToolCallID != "tc_1" {
+					t.Fatalf("expected tool rejection message, got %+v", last)
+				}
+				if !strings.Contains(last.Content, `"ok":false`) || !strings.Contains(last.Content, "2026-12-09 s/d 2026-12-09") {
+					t.Fatalf("unexpected rejection payload: %s", last.Content)
+				}
+				return toolCallResponse("tc_2", "get_expense_summary", map[string]any{
+					"from": "2026-12-09",
+					"to":   "2026-12-09",
+				})
+			},
+			func(t *testing.T, req ai.ToolChatRequest) ai.ToolChatResponse {
+				last := req.Messages[len(req.Messages)-1]
+				if !strings.Contains(last.Content, `"ok":true`) || !strings.Contains(last.Content, `"resultId":"res_1"`) {
+					t.Fatalf("expected ok tool result, got %s", last.Content)
+				}
+				return toolCallResponse("tc_3", "finish", map[string]any{
+					"resultIds": []string{"res_1"},
+					"note":      "Berikut ringkasan pengeluaranmu.",
+				})
+			},
+		},
+	}
+
+	tctx := newToolTurnContext(uuid.New(), now, loc, "berapa pengeluaran kemarin?", nil)
+	out, err := runReadToolLoop(context.Background(), caller, store, tctx, nil)
+	if err != nil {
+		t.Fatalf("runReadToolLoop() error = %v", err)
+	}
+	if store.capturedSpan.From != "2026-12-09" || store.capturedSpan.To != "2026-12-09" {
+		t.Errorf("store captured range = %+v, want 2026-12-09..2026-12-09", store.capturedSpan)
+	}
+	for _, want := range []string{"Berikut ringkasan pengeluaranmu.", "9 Desember 2026", "Rp45.000", "Makan"} {
+		if !strings.Contains(out.Reply, want) {
+			t.Errorf("reply missing %q: %s", want, out.Reply)
+		}
+	}
+	if out.Card.Type != "financial_summary" {
+		t.Errorf("card type = %q, want financial_summary", out.Card.Type)
+	}
+	traceJoined := strings.Join(out.Trace, ",")
+	for _, wantTrace := range []string{"tool:get_expense_summary:rejected", "tool:get_expense_summary", "tool:finish"} {
+		if !strings.Contains(traceJoined, wantTrace) {
+			t.Errorf("trace %q missing %q", traceJoined, wantTrace)
+		}
+	}
+}
+
+func TestReadToolLoopGuardRequiresReadBeforeFinish(t *testing.T) {
+	now, loc := testWIBTime(2026, time.December, 10, 15)
+	store := &fakeReadToolStore{
+		categories: defaultTestCategories(),
+		summaryFn: func(r period.Range, _ period.DateRange, _ *CategoryDTO) toolExpenseSummary {
+			return toolExpenseSummary{
+				Period:  periodDTO(r),
+				Summary: SummaryDTO{Income: 0, Expense: 120000, Net: -120000},
+			}
+		},
+	}
+	caller := &mockToolCaller{
+		t: t,
+		steps: []scriptedToolStep{
+			func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+				return toolCallResponse("tc_finish_early", "finish", map[string]any{
+					"resultIds": []string{},
+					"note":      "Total pengeluaranmu Rp999.000.",
+				})
+			},
+			func(t *testing.T, req ai.ToolChatRequest) ai.ToolChatResponse {
+				if len(req.Messages) < 2 {
+					t.Fatalf("expected tool reply + user prompt, got %d messages", len(req.Messages))
+				}
+				toolMsg := req.Messages[len(req.Messages)-2]
+				userMsg := req.Messages[len(req.Messages)-1]
+				if toolMsg.Role != "tool" || toolMsg.ToolCallID != "tc_finish_early" {
+					t.Errorf("expected tool response before user reminder, got %+v", toolMsg)
+				}
+				if userMsg.Role != "user" || userMsg.Content != "Panggil tool baca dulu sebelum menjawab." {
+					t.Errorf("expected read guard user prompt, got %+v", userMsg)
+				}
+				return toolCallResponse("tc_read", "get_expense_summary", map[string]any{
+					"from": "2026-12-01",
+					"to":   "2026-12-31",
+				})
+			},
+			func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+				return toolCallResponse("tc_finish_real", "finish", map[string]any{
+					"resultIds": []string{"res_1"},
+					"note":      "Ringkasan pengeluaranmu siap.",
+				})
+			},
+		},
+	}
+
+	tctx := newToolTurnContext(uuid.New(), now, loc, "berapa pengeluaran bulan ini?", nil)
+	out, err := runReadToolLoop(context.Background(), caller, store, tctx, nil)
+	if err != nil {
+		t.Fatalf("runReadToolLoop() error = %v", err)
+	}
+	if strings.Contains(out.Reply, "999.000") {
+		t.Errorf("reply leaked hallucinated figure: %s", out.Reply)
+	}
+	if !strings.Contains(out.Reply, "Rp120.000") || !strings.Contains(out.Reply, "Desember 2026") {
+		t.Errorf("reply missing backend summary: %s", out.Reply)
+	}
+	if !strings.Contains(strings.Join(out.Trace, ","), "guard:require_read_retry") {
+		t.Errorf("trace missing guard:require_read_retry: %v", out.Trace)
+	}
+}
+
+func TestReadToolLoopDropsFabricatedResultIDs(t *testing.T) {
+	now, loc := testWIBTime(2026, time.December, 10, 15)
+	store := &fakeReadToolStore{categories: defaultTestCategories()}
+	caller := &mockToolCaller{
+		t: t,
+		steps: []scriptedToolStep{
+			func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+				return toolCallResponse("tc_1", "get_expense_summary", map[string]any{
+					"from": "2026-12-09",
+					"to":   "2026-12-09",
+				})
+			},
+			func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+				return toolCallResponse("tc_2", "finish", map[string]any{
+					"resultIds": []string{"fake_999"},
+					"note":      "Total Rp777.000.",
+				})
+			},
+		},
+	}
+
+	tctx := newToolTurnContext(uuid.New(), now, loc, "berapa pengeluaran kemarin?", nil)
+	out, err := runReadToolLoop(context.Background(), caller, store, tctx, nil)
+	if err != nil {
+		t.Fatalf("runReadToolLoop() error = %v", err)
+	}
+	if !strings.Contains(out.Reply, "belum menemukan datanya") {
+		t.Errorf("expected safe fallback reply, got %q", out.Reply)
+	}
+	if out.Card.Type != "clarification" || !out.Card.NeedsReply {
+		t.Errorf("expected clarification card, got %+v", out.Card)
+	}
+}
+
+func TestReadToolLoopSanitizesNumbersInFinishNote(t *testing.T) {
+	now, loc := testWIBTime(2026, time.December, 10, 15)
+	store := &fakeReadToolStore{
+		categories: defaultTestCategories(),
+		summaryFn: func(r period.Range, _ period.DateRange, _ *CategoryDTO) toolExpenseSummary {
+			return toolExpenseSummary{
+				Period:  periodDTO(r),
+				Summary: SummaryDTO{Expense: 50000, Net: -50000},
+			}
+		},
+	}
+	caller := &mockToolCaller{
+		t: t,
+		steps: []scriptedToolStep{
+			func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+				return toolCallResponse("tc_1", "get_expense_summary", map[string]any{
+					"from": "2026-12-09",
+					"to":   "2026-12-09",
+				})
+			},
+			func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+				return toolCallResponse("tc_2", "finish", map[string]any{
+					"resultIds": []string{"res_1"},
+					"note":      "Pengeluaranmu Rp999.000 kemarin.",
+				})
+			},
+		},
+	}
+
+	tctx := newToolTurnContext(uuid.New(), now, loc, "berapa pengeluaran kemarin?", nil)
+	out, err := runReadToolLoop(context.Background(), caller, store, tctx, nil)
+	if err != nil {
+		t.Fatalf("runReadToolLoop() error = %v", err)
+	}
+	if strings.Contains(out.Reply, "999.000") {
+		t.Errorf("note with ungrounded number should be stripped: %s", out.Reply)
+	}
+	if !strings.Contains(out.Reply, "Rp50.000") {
+		t.Errorf("reply missing rendered backend number Rp50.000: %s", out.Reply)
+	}
+}
+
+func TestReadToolLoopAskUserClarification(t *testing.T) {
+	now, loc := testWIBTime(2026, time.December, 10, 15)
+	store := &fakeReadToolStore{categories: defaultTestCategories()}
+	caller := &mockToolCaller{
+		t: t,
+		steps: []scriptedToolStep{
+			func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+				return toolCallResponse("tc_1", "finish", map[string]any{
+					"resultIds": []string{},
+					"note":      "",
+					"askUser":   "Untuk periode kapan?",
+				})
+			},
+		},
+	}
+
+	tctx := newToolTurnContext(uuid.New(), now, loc, "pengeluaran berapa?", nil)
+	out, err := runReadToolLoop(context.Background(), caller, store, tctx, nil)
+	if err != nil {
+		t.Fatalf("runReadToolLoop() error = %v", err)
+	}
+	if out.Reply != "Untuk periode kapan?" {
+		t.Errorf("reply = %q, want %q", out.Reply, "Untuk periode kapan?")
+	}
+	if out.Card.Type != "clarification" || !out.Card.NeedsReply {
+		t.Errorf("card = %+v, want clarification NeedsReply=true", out.Card)
+	}
+}
+
+func TestReadToolLoopListTransactionsPopulatesObservedAndCapsLimit(t *testing.T) {
+	now, loc := testWIBTime(2026, time.December, 10, 15)
+	makan := "Makan"
+	store := &fakeReadToolStore{
+		categories: defaultTestCategories(),
+		txFn: func(_ period.Range, _ period.DateRange, _ *CategoryDTO, _ int) []TransactionDTO {
+			return []TransactionDTO{
+				{ID: "tx-1", Description: "Nasi Goreng", Type: "expense", Amount: 25000, CategoryName: &makan, OccurredAt: "2026-12-08T12:00:00+07:00"},
+				{ID: "tx-2", Description: "Kopi Susu", Type: "expense", Amount: 20000, CategoryName: &makan, OccurredAt: "2026-12-09T09:00:00+07:00"},
+			}
+		},
+	}
+	caller := &mockToolCaller{
+		t: t,
+		steps: []scriptedToolStep{
+			func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+				return toolCallResponse("tc_1", "list_transactions", map[string]any{
+					"from":     "2026-12-04",
+					"to":       "2026-12-10",
+					"category": "Makan",
+					"limit":    200,
+				})
+			},
+			func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+				return toolCallResponse("tc_2", "finish", map[string]any{
+					"resultIds": []string{"res_1"},
+					"note":      "Ini daftar transaksimu.",
+				})
+			},
+		},
+	}
+
+	tctx := newToolTurnContext(uuid.New(), now, loc, "daftar transaksi makan 7 hari terakhir", nil)
+	out, err := runReadToolLoop(context.Background(), caller, store, tctx, nil)
+	if err != nil {
+		t.Fatalf("runReadToolLoop() error = %v", err)
+	}
+	if store.capturedLim != maxToolTxLimit {
+		t.Errorf("limit = %d, want clamped %d", store.capturedLim, maxToolTxLimit)
+	}
+	if store.capturedCat != "Makan" {
+		t.Errorf("category = %q, want Makan", store.capturedCat)
+	}
+	if _, ok := tctx.Observed["tx-1"]; !ok {
+		t.Errorf("Observed missing tx-1")
+	}
+	if _, ok := tctx.Observed["tx-2"]; !ok {
+		t.Errorf("Observed missing tx-2")
+	}
+	if out.Card.Type != "historical_search" {
+		t.Errorf("card type = %q, want historical_search", out.Card.Type)
+	}
+	for _, want := range []string{"Ini daftar transaksimu.", "Nasi Goreng", "2026-12-08", "Kopi Susu", "2026-12-09", "Rp45.000", "4-10 Desember 2026"} {
+		if !strings.Contains(out.Reply, want) {
+			t.Errorf("reply missing %q: %s", want, out.Reply)
+		}
+	}
+}
+
+func TestReadToolLoopUnknownCategoryRejectsWithAvailableList(t *testing.T) {
+	now, loc := testWIBTime(2026, time.December, 10, 15)
+	store := &fakeReadToolStore{
+		categories: defaultTestCategories(),
+		summaryFn: func(r period.Range, _ period.DateRange, category *CategoryDTO) toolExpenseSummary {
+			return toolExpenseSummary{
+				Period:           periodDTO(r),
+				FilteredCategory: category.Name,
+				FilteredTotal:    75000,
+				FilteredCount:    3,
+				Summary:          SummaryDTO{Expense: 75000, Net: -75000},
+			}
+		},
+	}
+	caller := &mockToolCaller{
+		t: t,
+		steps: []scriptedToolStep{
+			func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+				return toolCallResponse("tc_1", "get_expense_summary", map[string]any{
+					"from":     "2026-12-01",
+					"to":       "2026-12-31",
+					"category": "Hiburan Malam",
+				})
+			},
+			func(t *testing.T, req ai.ToolChatRequest) ai.ToolChatResponse {
+				last := req.Messages[len(req.Messages)-1]
+				if !strings.Contains(last.Content, `"ok":false`) || !strings.Contains(last.Content, "Makan") {
+					t.Fatalf("expected unknown category rejection listing Makan, got %s", last.Content)
+				}
+				if strings.Contains(last.Content, "Gaji") {
+					t.Fatalf("expense summary category rejection should not list income category Gaji: %s", last.Content)
+				}
+				return toolCallResponse("tc_2", "get_expense_summary", map[string]any{
+					"from":     "2026-12-01",
+					"to":       "2026-12-31",
+					"category": "Makan",
+				})
+			},
+			func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+				return toolCallResponse("tc_3", "finish", map[string]any{
+					"resultIds": []string{"res_1"},
+					"note":      "Berikut totalnya.",
+				})
+			},
+		},
+	}
+
+	tctx := newToolTurnContext(uuid.New(), now, loc, "pengeluaran bulan ini kategori hiburan malam", nil)
+	out, err := runReadToolLoop(context.Background(), caller, store, tctx, nil)
+	if err != nil {
+		t.Fatalf("runReadToolLoop() error = %v", err)
+	}
+	if !strings.Contains(out.Reply, "Rp75.000") || !strings.Contains(out.Reply, "3 transaksi") {
+		t.Errorf("reply = %q, want Rp75.000 (3 transaksi)", out.Reply)
+	}
+}
+
+func TestIsReadToolDataQuestionRoutingBoundary(t *testing.T) {
+	tests := []struct {
+		text string
+		want bool
+	}{
+		// Positive cases: read-tool data questions
+		{text: "berapa pengeluaran kemarin?", want: true},
+		{text: "total pengeluaran makan bulan ini", want: true},
+		{text: "pengeluaran 7 hari terakhir", want: true},
+		{text: "pengeluaran berapa?", want: true},
+		{text: "daftar transaksi bulan ini", want: true},
+		{text: "riwayat transaksi makan kemarin", want: true},
+		{text: "lihat transaksi hari ini", want: true},
+		{text: "transaksi kemarin apa saja?", want: true},
+
+		// Negative cases: must stay on specialized or write handlers
+		{text: "catat makan siang 25rb", want: false},
+		{text: "beli kopi 18rb", want: false},
+		{text: "terima gaji 5jt", want: false},
+		{text: "makan kemarin 30rb", want: false},
+		{text: "hapus transaksi fossil 8jt", want: false},
+		{text: "cek saldo", want: false},
+		{text: "invoice mana yang belum dibayar?", want: false},
+		{text: "estimasi cash flow bulan depan", want: false},
+		{text: "mengapa pengeluaran bulan ini meningkat?", want: false},
+		{text: "pengeluaran mana yang tidak sesuai anggaran?", want: false},
+		{text: "transaksi paling besar bulan ini", want: false},
+		{text: "apakah ada pengeluaran tidak biasa bulan ini", want: false},
+		{text: "apakah makan 80rb sehari boros?", want: false},
+		{text: "kalau beli hp 5jt bulan depan gimana?", want: false},
+		{text: "cek mutasi bank", want: false},
+		{text: "cari transaksi kopi", want: false},
+		{text: "beri saya saran pengeluaran untuk 7 hari ke depan", want: false},
+	}
+
+	for _, tc := range tests {
+		if got := isReadToolDataQuestion(tc.text); got != tc.want {
+			t.Errorf("isReadToolDataQuestion(%q) = %v, want %v", tc.text, got, tc.want)
+		}
+	}
+}
+
+func msgPtr(s string) *string { return &s }
+
+func TestRequestTextMergesClarificationAnswers(t *testing.T) {
+	cases := []struct {
+		name    string
+		history []plainHistoryMessage
+		current string
+		want    string
+	}{
+		{
+			name: "single clarification question merges",
+			history: []plainHistoryMessage{
+				{Role: "user", Text: "pengeluaran makan berapa?"},
+				{Role: "assistant", Text: "Untuk periode kapan?"},
+			},
+			current: "kemarin",
+			want:    "pengeluaran makan berapa?\nkemarin",
+		},
+		{
+			name: "two clarifying questions merge up to cap of 3 parts",
+			history: []plainHistoryMessage{
+				{Role: "user", Text: "cek pengeluaran"},
+				{Role: "assistant", Text: "Untuk periode kapan?"},
+				{Role: "user", Text: "bulan ini"},
+				{Role: "assistant", Text: "Kategori apa?"},
+			},
+			current: "makan",
+			want:    "cek pengeluaran\nbulan ini\nmakan",
+		},
+		{
+			name: "assistant statement without question mark stops merge",
+			history: []plainHistoryMessage{
+				{Role: "user", Text: "pengeluaran makan bulan ini?"},
+				{Role: "assistant", Text: "Pengeluaran kategori Makan pada Desember 2026: Rp500.000 (4 transaksi)."},
+			},
+			current: "kalau bulan lalu?",
+			want:    "kalau bulan lalu?",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := requestText(tc.history, tc.current); got != tc.want {
+				t.Errorf("requestText() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestStep3FollowUpPreservesCategoryFromPersistedToolHistory(t *testing.T) {
+	now, loc := testWIBTime(2026, time.December, 10, 15)
+	store := &fakeReadToolStore{
+		categories: defaultTestCategories(),
+		summaryFn: func(r period.Range, dr period.DateRange, category *CategoryDTO) toolExpenseSummary {
+			catName := ""
+			if category != nil {
+				catName = category.Name
+			}
+			total := int64(500000)
+			if dr.From == "2026-11-01" {
+				total = 350000
+			}
+			return toolExpenseSummary{
+				Period:           periodDTO(r),
+				FilteredCategory: catName,
+				FilteredTotal:    total,
+				FilteredCount:    3,
+				Summary:          SummaryDTO{Expense: total, Net: -total},
+			}
+		},
+	}
+
+	turn1Caller := &mockToolCaller{
+		t: t,
+		steps: []scriptedToolStep{
+			func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+				return toolCallResponse("tc_1", "get_expense_summary", map[string]any{
+					"from":     "2026-12-01",
+					"to":       "2026-12-31",
+					"category": "Makan",
+				})
+			},
+			func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+				return toolCallResponse("tc_2", "finish", map[string]any{
+					"resultIds": []string{"res_1"},
+					"note":      "Ini ringkasan pengeluaran kategori Makan.",
+				})
+			},
+		},
+	}
+
+	tctx1 := newToolTurnContext(uuid.New(), now, loc, "pengeluaran makan bulan ini?", defaultTestCategories())
+	out1, err := runReadToolLoop(context.Background(), turn1Caller, store, tctx1, nil)
+	if err != nil {
+		t.Fatalf("turn 1 runReadToolLoop() error = %v", err)
+	}
+	if len(out1.Messages) == 0 {
+		t.Fatal("expected turn 1 Messages to be populated for persistence")
+	}
+
+	encodedTrace, err := encodePersistedToolTurn(out1.Trace, out1.Messages)
+	if err != nil {
+		t.Fatalf("encodePersistedToolTurn() error = %v", err)
+	}
+
+	rows := []generated.AssistantMessage{
+		{Role: "user", Content: msgPtr("pengeluaran makan bulan ini?")},
+		{Role: "assistant", Content: msgPtr(out1.Reply), ToolCalls: encodedTrace},
+	}
+
+	plainHist, toolHist, lastUsedRead := extractConversationContext(rows, "kalau bulan lalu?")
+	if !lastUsedRead {
+		t.Fatal("lastTurnUsedReadTool = false, want true")
+	}
+	if !validToolMessageSequence(toolHist) {
+		t.Fatalf("extracted toolHistory has invalid OpenAI sequence: %+v", toolHist)
+	}
+	merged := requestText(plainHist, "kalau bulan lalu?")
+	useLoop, isFollowUp := shouldRouteToReadToolLoop("kalau bulan lalu?", merged, lastUsedRead, now, loc, defaultTestCategories())
+	if !useLoop || !isFollowUp {
+		t.Fatalf("shouldRouteToReadToolLoop = (%v, %v), want (true, true)", useLoop, isFollowUp)
+	}
+
+	turn2Caller := &mockToolCaller{
+		t: t,
+		steps: []scriptedToolStep{
+			func(t *testing.T, req ai.ToolChatRequest) ai.ToolChatResponse {
+				foundCatCall := false
+				for _, m := range req.Messages {
+					for _, tc := range m.ToolCalls {
+						if tc.Function.Name == "get_expense_summary" && strings.Contains(tc.Function.Arguments, `"category":"Makan"`) {
+							foundCatCall = true
+						}
+					}
+				}
+				if !foundCatCall {
+					rawReq, _ := json.Marshal(req.Messages)
+					t.Fatalf("turn 2 request missing turn 1 tool_call category Makan: %s", string(rawReq))
+				}
+				return toolCallResponse("tc_2_1", "get_expense_summary", map[string]any{
+					"from":     "2026-11-01",
+					"to":       "2026-11-30",
+					"category": "Makan",
+				})
+			},
+			func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+				return toolCallResponse("tc_2_2", "finish", map[string]any{
+					"resultIds": []string{"res_1"},
+					"note":      "Berikut perbandingan bulan lalu untuk kategori yang sama.",
+				})
+			},
+		},
+	}
+
+	tctx2 := newToolTurnContext(uuid.New(), now, loc, merged, defaultTestCategories())
+	tctx2.CurrentText = "kalau bulan lalu?"
+	tctx2.FollowUp = isFollowUp
+	out2, err := runReadToolLoop(context.Background(), turn2Caller, store, tctx2, toolHist)
+	if err != nil {
+		t.Fatalf("turn 2 runReadToolLoop() error = %v", err)
+	}
+	if store.capturedCat != "Makan" || store.capturedSpan.From != "2026-11-01" || store.capturedSpan.To != "2026-11-30" {
+		t.Errorf("turn 2 store query = cat:%q span:%+v, want Makan 2026-11-01..2026-11-30", store.capturedCat, store.capturedSpan)
+	}
+	for _, want := range []string{"Makan", "November 2026", "Rp350.000"} {
+		if !strings.Contains(out2.Reply, want) {
+			t.Errorf("turn 2 reply missing %q: %s", want, out2.Reply)
+		}
+	}
+}
+
+func TestStep3ClarificationReplyKemarinResolvesSingleDay(t *testing.T) {
+	now, loc := testWIBTime(2026, time.December, 10, 15)
+	store := &fakeReadToolStore{
+		categories: defaultTestCategories(),
+		summaryFn: func(r period.Range, _ period.DateRange, _ *CategoryDTO) toolExpenseSummary {
+			return toolExpenseSummary{
+				Period:  periodDTO(r),
+				Summary: SummaryDTO{Expense: 65000, Net: -65000},
+			}
+		},
+	}
+
+	turn1Caller := &mockToolCaller{
+		t: t,
+		steps: []scriptedToolStep{
+			func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+				return toolCallResponse("tc_ask", "finish", map[string]any{
+					"resultIds": []string{},
+					"note":      "",
+					"askUser":   "Untuk periode kapan?",
+				})
+			},
+		},
+	}
+
+	tctx1 := newToolTurnContext(uuid.New(), now, loc, "pengeluaran berapa?", defaultTestCategories())
+	out1, err := runReadToolLoop(context.Background(), turn1Caller, store, tctx1, nil)
+	if err != nil {
+		t.Fatalf("turn 1 error = %v", err)
+	}
+	if out1.Reply != "Untuk periode kapan?" {
+		t.Fatalf("turn 1 reply = %q, want Untuk periode kapan?", out1.Reply)
+	}
+	encoded1, err := encodePersistedToolTurn(out1.Trace, out1.Messages)
+	if err != nil {
+		t.Fatalf("encodePersistedToolTurn() error = %v", err)
+	}
+
+	rows := []generated.AssistantMessage{
+		{Role: "user", Content: msgPtr("pengeluaran berapa?")},
+		{Role: "assistant", Content: msgPtr(out1.Reply), ToolCalls: encoded1},
+	}
+	plainHist, toolHist, lastUsedRead := extractConversationContext(rows, "kemarin")
+	merged := requestText(plainHist, "kemarin")
+	if merged != "pengeluaran berapa?\nkemarin" {
+		t.Fatalf("merged requestText = %q, want pengeluaran berapa?\\nkemarin", merged)
+	}
+	useLoop, isFollowUp := shouldRouteToReadToolLoop("kemarin", merged, lastUsedRead, now, loc, defaultTestCategories())
+	if !useLoop || !isFollowUp {
+		t.Fatalf("shouldRouteToReadToolLoop = (%v, %v), want (true, true)", useLoop, isFollowUp)
+	}
+
+	turn2Caller := &mockToolCaller{
+		t: t,
+		steps: []scriptedToolStep{
+			func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+				return toolCallResponse("tc_wrong", "get_expense_summary", map[string]any{
+					"from": "2026-12-04",
+					"to":   "2026-12-10",
+				})
+			},
+			func(t *testing.T, req ai.ToolChatRequest) ai.ToolChatResponse {
+				last := req.Messages[len(req.Messages)-1]
+				if !strings.Contains(last.Content, "2026-12-09 s/d 2026-12-09") {
+					t.Fatalf("expected yesterday rejection, got %s", last.Content)
+				}
+				return toolCallResponse("tc_right", "get_expense_summary", map[string]any{
+					"from": "2026-12-09",
+					"to":   "2026-12-09",
+				})
+			},
+			func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+				return toolCallResponse("tc_done", "finish", map[string]any{
+					"resultIds": []string{"res_1"},
+					"note":      "Berikut pengeluaran kemarin.",
+				})
+			},
+		},
+	}
+
+	tctx2 := newToolTurnContext(uuid.New(), now, loc, merged, defaultTestCategories())
+	tctx2.CurrentText = "kemarin"
+	tctx2.FollowUp = isFollowUp
+	out2, err := runReadToolLoop(context.Background(), turn2Caller, store, tctx2, toolHist)
+	if err != nil {
+		t.Fatalf("turn 2 error = %v", err)
+	}
+	if !strings.Contains(out2.Reply, "9 Desember 2026") || !strings.Contains(out2.Reply, "Rp65.000") {
+		t.Errorf("turn 2 reply = %q, want 9 Desember 2026 and Rp65.000", out2.Reply)
+	}
+}
+
+func TestStep3AmbiguousQuestionAnsweredWithConcreteDateDoesNotDeadlock(t *testing.T) {
+	now, loc := testWIBTime(2026, time.December, 10, 15)
+	store := &fakeReadToolStore{
+		categories: defaultTestCategories(),
+		summaryFn: func(r period.Range, _ period.DateRange, _ *CategoryDTO) toolExpenseSummary {
+			return toolExpenseSummary{
+				Period:  periodDTO(r),
+				Summary: SummaryDTO{Expense: 30000, Net: -30000},
+			}
+		},
+	}
+
+	rows := []generated.AssistantMessage{
+		{Role: "user", Content: msgPtr("pengeluaran jumat depan berapa?")},
+		{Role: "assistant", Content: msgPtr("Tanggal pastinya berapa?"), ToolCalls: []byte(`{"trace":["tool_loop","tool:finish"]}`)},
+	}
+	plainHist, toolHist, lastUsedRead := extractConversationContext(rows, "kemarin")
+	merged := requestText(plainHist, "kemarin")
+
+	caller := &mockToolCaller{
+		t: t,
+		steps: []scriptedToolStep{
+			func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+				return toolCallResponse("tc_1", "get_expense_summary", map[string]any{
+					"from": "2026-12-09",
+					"to":   "2026-12-09",
+				})
+			},
+			func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+				return toolCallResponse("tc_2", "finish", map[string]any{
+					"resultIds": []string{"res_1"},
+					"note":      "Ini ringkasannya.",
+				})
+			},
+		},
+	}
+
+	tctx := newToolTurnContext(uuid.New(), now, loc, merged, defaultTestCategories())
+	tctx.CurrentText = "kemarin"
+	tctx.FollowUp = lastUsedRead
+	out, err := runReadToolLoop(context.Background(), caller, store, tctx, toolHist)
+	if err != nil {
+		t.Fatalf("runReadToolLoop() error = %v", err)
+	}
+	if !strings.Contains(out.Reply, "9 Desember 2026") || !strings.Contains(out.Reply, "Rp30.000") {
+		t.Errorf("reply = %q, want 9 Desember 2026 and Rp30.000", out.Reply)
+	}
+}
+
+func TestPersistAndCompactToolHistoryWindowAndTruncation(t *testing.T) {
+	items := make([]map[string]any, 0, 30)
+	for i := 1; i <= 30; i++ {
+		items = append(items, map[string]any{
+			"id":          "tx-" + string(rune('a'+(i%26))),
+			"description": "Item Transaksi",
+			"amount":      10000 * i,
+		})
+	}
+	largeToolJSON := mustJSON(map[string]any{
+		"ok":       true,
+		"resultId": "res_1",
+		"period":   "Desember 2026",
+		"count":    30,
+		"items":    items,
+	})
+	msgs := []ai.ToolMessage{
+		{
+			Role: "assistant",
+			ToolCalls: []ai.ToolCall{
+				{ID: "call_1", Type: "function", Function: ai.ToolCallFunction{Name: "list_transactions", Arguments: `{"from":"2026-12-01","to":"2026-12-31"}`}},
+			},
+		},
+		{Role: "tool", ToolCallID: "call_1", Content: largeToolJSON},
+		{
+			Role: "assistant",
+			ToolCalls: []ai.ToolCall{
+				{ID: "call_2", Type: "function", Function: ai.ToolCallFunction{Name: "finish", Arguments: `{"resultIds":["res_1"],"note":"Ini hasilnya."}`}},
+			},
+		},
+		{Role: "tool", ToolCallID: "call_2", Content: `{"ok":true}`},
+	}
+
+	compacted := compactToolMessagesForHistory(msgs)
+	var toolPayload map[string]any
+	if err := json.Unmarshal([]byte(compacted[1].Content), &toolPayload); err != nil {
+		t.Fatalf("unmarshal compacted tool payload: %v", err)
+	}
+	if int(toolPayload["count"].(float64)) != 30 || toolPayload["resultId"] != "res_1" {
+		t.Errorf("compacted metadata lost: %#v", toolPayload)
+	}
+	compactedItems, _ := toolPayload["items"].([]any)
+	if len(compactedItems) > maxPersistedToolTxItems {
+		t.Errorf("compacted items = %d, want <= %d", len(compactedItems), maxPersistedToolTxItems)
+	}
+
+	encodedTurn, err := encodePersistedToolTurn([]string{"tool_loop", "tool:finish"}, msgs)
+	if err != nil {
+		t.Fatalf("encodePersistedToolTurn() error = %v", err)
+	}
+
+	// Build 3 turns (> maxToolHistoryMessages = 10 total messages) and verify
+	// windowing drops oldest whole turns without breaking tool_call adjacency.
+	rows := []generated.AssistantMessage{
+		{Role: "user", Content: msgPtr("turn 1")},
+		{Role: "assistant", Content: msgPtr("reply 1"), ToolCalls: encodedTurn},
+		{Role: "user", Content: msgPtr("turn 2")},
+		{Role: "assistant", Content: msgPtr("reply 2"), ToolCalls: encodedTurn},
+		{Role: "user", Content: msgPtr("turn 3")},
+		{Role: "assistant", Content: msgPtr("reply 3"), ToolCalls: encodedTurn},
+	}
+	_, toolHist, lastUsedRead := extractConversationContext(rows, "turn 4")
+	if !lastUsedRead {
+		t.Fatal("lastUsedRead = false, want true")
+	}
+	if len(toolHist) > maxToolHistoryMessages {
+		t.Errorf("len(toolHist) = %d, want <= %d", len(toolHist), maxToolHistoryMessages)
+	}
+	if !validToolMessageSequence(toolHist) {
+		t.Fatalf("windowed toolHist broke OpenAI tool sequence: %+v", toolHist)
+	}
+
+	// Legacy trace arrays remain backward compatible.
+	legacy := decodePersistedToolTurn([]byte(`["intent","ai"]`))
+	if len(legacy.Trace) != 2 || legacy.Trace[0] != "intent" || len(legacy.Messages) != 0 {
+		t.Errorf("decode legacy array = %+v, want 2 trace items and empty messages", legacy)
+	}
+}
+
+func TestFollowUpDoesNotHijackExplicitCommands(t *testing.T) {
+	now, loc := testWIBTime(2026, time.December, 10, 15)
+	cats := defaultTestCategories()
+
+	for _, cmd := range []string{
+		"catat kopi 18rb",
+		"cek saldo",
+		"hapus transaksi kopi",
+		"invoice belum dibayar",
+		"kalau beli hp 5jt bulan depan gimana?",
+		"estimasi cash flow bulan depan",
+		"mengapa pengeluaran bulan ini meningkat?",
+	} {
+		useLoop, _ := shouldRouteToReadToolLoop(cmd, cmd, true, now, loc, cats)
+		if useLoop {
+			t.Errorf("shouldRouteToReadToolLoop(%q, lastTurnUsedReadTool=true) = true, want false", cmd)
+		}
+	}
+}

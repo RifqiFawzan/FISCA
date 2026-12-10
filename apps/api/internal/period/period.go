@@ -52,6 +52,7 @@ func CurrentMonth(loc *time.Location, now time.Time) Range {
 //	"Nm" (rolling N months, e.g. "3m" for "3 bulan terakhir")
 //	"YYYY-MM"
 //	"YYYY-MM-DD" (single day)
+//	"YYYY-MM-DD..YYYY-MM-DD" (inclusive day range)
 func Parse(raw string, loc *time.Location, now time.Time) (Range, error) {
 	raw = strings.ToLower(strings.TrimSpace(raw))
 	local := now.In(loc)
@@ -107,6 +108,25 @@ func Parse(raw string, loc *time.Location, now time.Time) (Range, error) {
 		}
 	}
 
+	if strings.Contains(raw, "..") {
+		parts := strings.Split(raw, "..")
+		if len(parts) != 2 || len(parts[0]) != 10 || len(parts[1]) != 10 {
+			return Range{}, fmt.Errorf("period tidak valid: %q", raw)
+		}
+		from, errFrom := time.ParseInLocation("2006-01-02", parts[0], loc)
+		to, errTo := time.ParseInLocation("2006-01-02", parts[1], loc)
+		if errFrom != nil || errTo != nil || from.After(to) {
+			return Range{}, fmt.Errorf("period tidak valid: %q", raw)
+		}
+		if from.Equal(to) {
+			return fullRange(from, from.AddDate(0, 0, 1), loc,
+				fmt.Sprintf("%d %s %d", from.Day(), monthName(from.Month()), from.Year()), "day"), nil
+		}
+		if from.Day() == 1 && from.AddDate(0, 1, 0).Equal(to.AddDate(0, 0, 1)) {
+			return monthRange(from, loc), nil
+		}
+		return dayRange(from, to, loc), nil
+	}
 	if len(raw) == 7 {
 		t, err := time.ParseInLocation("2006-01", raw, loc)
 		if err != nil {
@@ -159,6 +179,11 @@ func dayWindowLabel(start, endExclusive time.Time) string {
 	end := endExclusive.AddDate(0, 0, -1)
 	if start.Year() == end.Year() && start.Month() == end.Month() {
 		return fmt.Sprintf("%d-%d %s %d", start.Day(), end.Day(), monthName(start.Month()), start.Year())
+	}
+	if start.Year() != end.Year() {
+		return fmt.Sprintf("%d %s %d - %d %s %d",
+			start.Day(), monthName(start.Month()), start.Year(),
+			end.Day(), monthName(end.Month()), end.Year())
 	}
 	return fmt.Sprintf("%d %s - %d %s %d",
 		start.Day(), monthName(start.Month()),

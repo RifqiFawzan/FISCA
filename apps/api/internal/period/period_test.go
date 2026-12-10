@@ -191,3 +191,58 @@ func TestParseRollingMonths(t *testing.T) {
 		}
 	}
 }
+
+func TestParseInclusiveDateRanges(t *testing.T) {
+	loc := jakarta(t)
+	now := fixedNow(t)
+
+	sevenDays, err := Parse("2026-12-04..2026-12-10", loc, now)
+	if err != nil {
+		t.Fatalf("Parse 7-day range: %v", err)
+	}
+	if days := int(sevenDays.End.Sub(sevenDays.Start).Hours() / 24); days != 7 {
+		t.Errorf("7-day range span = %d days, want 7", days)
+	}
+
+	crossMonth, err := Parse("2026-11-30..2026-12-06", loc, now)
+	if err != nil {
+		t.Fatalf("Parse cross-month range: %v", err)
+	}
+	if days := int(crossMonth.End.Sub(crossMonth.Start).Hours() / 24); days != 7 {
+		t.Errorf("cross-month span = %d days, want 7", days)
+	}
+	if crossMonth.Label != "30 November - 6 Desember 2026" {
+		t.Errorf("cross-month label = %q", crossMonth.Label)
+	}
+
+	crossYear, err := Parse("2025-12-29..2026-01-04", loc, now)
+	if err != nil {
+		t.Fatalf("Parse cross-year range: %v", err)
+	}
+	if crossYear.Label != "29 Desember 2025 - 4 Januari 2026" {
+		t.Errorf("cross-year label = %q, want %q", crossYear.Label, "29 Desember 2025 - 4 Januari 2026")
+	}
+
+	fullMonth, err := Parse("2026-11-01..2026-11-30", loc, now)
+	if err != nil {
+		t.Fatalf("Parse full-month range: %v", err)
+	}
+	if fullMonth.Key != "2026-11" || fullMonth.Bucket != "month" || fullMonth.Label != "November 2026" {
+		t.Errorf("full-month = (%q, %q, %q), want (2026-11, month, November 2026)",
+			fullMonth.Key, fullMonth.Bucket, fullMonth.Label)
+	}
+
+	singleDay, err := Parse("2026-12-09..2026-12-09", loc, now)
+	if err != nil {
+		t.Fatalf("Parse equal-bounds range: %v", err)
+	}
+	if days := int(singleDay.End.Sub(singleDay.Start).Hours() / 24); days != 1 || singleDay.Bucket != "day" {
+		t.Errorf("single-day = (%d days, %q), want (1, day)", days, singleDay.Bucket)
+	}
+
+	for _, bad := range []string{"2026-12-10..2026-12-09", "2026-12-01..bad", "2026-12-01..2026-12-05..2026-12-09"} {
+		if _, err := Parse(bad, loc, now); err == nil {
+			t.Errorf("Parse(%q) = nil error, want rejection", bad)
+		}
+	}
+}

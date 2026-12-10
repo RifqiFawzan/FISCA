@@ -331,3 +331,74 @@ func TestNeedsCreateConfirmation(t *testing.T) {
 		t.Errorf("heuristic confidence %v unexpectedly below threshold", intent.Confidence)
 	}
 }
+
+func TestResolveQueryPeriodOverridesWrongModelRange(t *testing.T) {
+	loc, err := time.LoadLocation("Asia/Jakarta")
+	if err != nil {
+		t.Fatalf("load location: %v", err)
+	}
+	now := time.Date(2026, time.December, 10, 15, 0, 0, 0, loc)
+
+	cases := []struct {
+		name          string
+		text          string
+		kind          string
+		modelPeriod   string
+		wantPeriod    string
+		wantAmbiguous bool
+	}{
+		{
+			name:        "kemarin overrides wrong 7d",
+			text:        "pengeluaran kemarin berapa?",
+			kind:        "spending_summary",
+			modelPeriod: "7d",
+			wantPeriod:  "2026-12-09",
+		},
+		{
+			name:        "kemarin lusa overrides wrong 7d",
+			text:        "pengeluaran kemarin lusa",
+			kind:        "spending_summary",
+			modelPeriod: "7d",
+			wantPeriod:  "2026-12-08",
+		},
+		{
+			name:        "minggu lalu overrides wrong 7d",
+			text:        "pengeluaran minggu lalu",
+			kind:        "spending_summary",
+			modelPeriod: "7d",
+			wantPeriod:  "2026-11-30..2026-12-06",
+		},
+		{
+			name:          "jumat depan triggers ambiguous",
+			text:          "pengeluaran jumat depan berapa?",
+			kind:          "spending_summary",
+			modelPeriod:   "",
+			wantPeriod:    "",
+			wantAmbiguous: true,
+		},
+		{
+			name:        "spending_comparison keeps monthly modelPeriod",
+			text:        "mengapa pengeluaran bulan ini meningkat dibanding bulan lalu?",
+			kind:        "spending_comparison",
+			modelPeriod: "this_month",
+			wantPeriod:  "this_month",
+		},
+		{
+			name:        "consultation does not trigger ambiguous period",
+			text:        "mengapa uang habis akhir bulan?",
+			kind:        "consultation",
+			modelPeriod: "",
+			wantPeriod:  "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ambiguous := resolveQueryPeriod(tc.text, tc.kind, tc.modelPeriod, now, loc)
+			if ambiguous != tc.wantAmbiguous || got != tc.wantPeriod {
+				t.Errorf("resolveQueryPeriod(%q, %q, %q) = (%q, %v), want (%q, %v)",
+					tc.text, tc.kind, tc.modelPeriod, got, ambiguous, tc.wantPeriod, tc.wantAmbiguous)
+			}
+		})
+	}
+}

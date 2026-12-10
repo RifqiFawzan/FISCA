@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/fisca-app/fisca/apps/api/internal/infrastructure/database/generated"
+	"github.com/fisca-app/fisca/apps/api/internal/period"
 )
 
 // SearchFilters is the structured meaning of a free-form query. The assistant
@@ -66,7 +67,7 @@ var searchStopwords = map[string]struct{}{
 	"cek": {}, "hapus": {}, "buang": {}, "hilangkan": {}, "batalkan": {}, "batal": {},
 	"pembelian": {}, "ganti": {}, "ubah": {}, "rubah": {}, "koreksi": {}, "edit": {},
 	"jadi": {}, "menjadi": {}, "sebesar": {}, "senilai": {}, "seharga": {},
-	"kemarin": {}, "tadi": {}, "tersebut": {}, "itu": {},
+	"kemarin": {}, "lusa": {}, "tadi": {}, "tersebut": {}, "itu": {},
 }
 
 var isoDateRe = regexp.MustCompile(`\b(\d{4}-\d{2}-\d{2})\b`)
@@ -88,7 +89,8 @@ func (s *Service) ParseSearch(ctx context.Context, q *generated.Queries, userID 
 	notes := []string{}
 
 	// --- period -------------------------------------------------------------
-	if periodKey, label := detectPeriodPhrase(text, s.Now().Year()); periodKey != "" {
+	loc := s.location(ctx, q, userID)
+	if periodKey, label := detectPeriodPhraseAt(text, s.Now(), loc); periodKey != "" {
 		filters.Period = periodKey
 		notes = append(notes, label)
 	}
@@ -162,9 +164,23 @@ func (s *Service) ParseSearch(ctx context.Context, q *generated.Queries, userID 
 
 // SearchTransactions parses then executes a natural-language search.
 func (s *Service) SearchTransactions(ctx context.Context, q *generated.Queries, userID uuid.UUID, raw string, limit int) (SearchResult, error) {
+	return s.searchTransactionsWithPeriod(ctx, q, userID, raw, "", "", limit)
+}
+
+func (s *Service) searchTransactionsWithPeriod(ctx context.Context, q *generated.Queries, userID uuid.UUID, raw, periodOverride, periodLabel string, limit int) (SearchResult, error) {
 	filters, err := s.ParseSearch(ctx, q, userID, raw)
 	if err != nil {
 		return SearchResult{}, err
+	}
+	if periodOverride != "" {
+		filters.Period = periodOverride
+		if periodLabel != "" && !strings.Contains(strings.ToLower(filters.Interpreted), strings.ToLower(periodLabel)) {
+			if filters.Interpreted == "" || filters.Interpreted == "Pencarian transaksi" {
+				filters.Interpreted = "Filter: " + periodLabel
+			} else {
+				filters.Interpreted += ", " + periodLabel
+			}
+		}
 	}
 	if filters.Sort == "amount_desc" {
 		largest, err := s.LargestTransactions(ctx, q, userID, filters.Period, filters.Type, filters.CategoryID, limit)
@@ -298,6 +314,18 @@ func matchCategoryByNormalizedName(categories []CategoryDTO, kind, name string) 
 	return matched, matched.ID != "", false
 }
 
+// detectPeriodPhraseAt resolves date phrases relative to now in loc before
+// falling back to the legacy year-only phrase tokens.
+func detectPeriodPhraseAt(text string, now time.Time, loc *time.Location) (periodKey, label string) {
+	if loc == nil {
+		loc = period.Location("")
+	}
+	if res := period.ParseDatePhrase(text, now, loc); res.Status == period.PhraseMatched {
+		return res.Range.PeriodKey(), res.Label
+	}
+	return detectPeriodPhrase(text, now.In(loc).Year())
+}
+
 // detectPeriodPhrase maps Indonesian time words to the API period vocabulary.
 func detectPeriodPhrase(text string, year int) (periodKey, label string) {
 	lower := strings.ToLower(text)
@@ -388,6 +416,7 @@ func leftoverText(text string, filters SearchFilters, categories []generated.Cat
 	text = belowAmountRe.ReplaceAllString(text, " ")
 	text = explicitMoneyRe.ReplaceAllString(text, " ")
 	for _, phrase := range []string{
+		"kemarin lusa",
 		"bulan lalu", "bulan kemarin", "bulan depan", "bulan ini", "minggu ini", "minggu lalu",
 		"hari ini",
 		"7 hari", "30 hari", "90 hari", "tahun ini", "tahun lalu",

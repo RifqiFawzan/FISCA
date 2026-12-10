@@ -235,3 +235,33 @@ func TestSingleAmountFromText(t *testing.T) {
 		}
 	}
 }
+
+func TestDetectPeriodPhraseAt(t *testing.T) {
+	loc, err := time.LoadLocation("Asia/Jakarta")
+	if err != nil {
+		t.Fatalf("load location: %v", err)
+	}
+	now := time.Date(2026, time.December, 10, 15, 0, 0, 0, loc)
+
+	cases := []struct {
+		text string
+		want string
+	}{
+		{"cari transaksi kemarin", "2026-12-09"},
+		{"cari pengeluaran kemarin lusa", "2026-12-08"},
+		{"belanja minggu lalu", "2026-11-30..2026-12-06"},
+		{"belanja minggu ini", "2026-12-07..2026-12-13"},
+		{"pengeluaran bulan kemarin", "2026-11-01..2026-11-30"},
+		{"belanja maret", "2026-03"},
+	}
+	for _, tc := range cases {
+		got, _ := detectPeriodPhraseAt(tc.text, now, loc)
+		if got != tc.want {
+			t.Errorf("detectPeriodPhraseAt(%q) = %q, want %q", tc.text, got, tc.want)
+		}
+	}
+
+	if leftover := leftoverText("cari transaksi kopi kemarin lusa", SearchFilters{}, nil); leftover != "kopi" {
+		t.Errorf("leftoverText(kemarin lusa) = %q, want %q", leftover, "kopi")
+	}
+}

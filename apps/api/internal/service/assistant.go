@@ -17,6 +17,7 @@ import (
 
 	"github.com/fisca-app/fisca/apps/api/internal/ai"
 	"github.com/fisca-app/fisca/apps/api/internal/infrastructure/database/generated"
+	"github.com/fisca-app/fisca/apps/api/internal/period"
 )
 
 // AssistantRequest is the POST /assistant/messages body.
@@ -148,6 +149,10 @@ func (s *Service) HandleMessage(ctx context.Context, q *generated.Queries, userI
 		intent           ai.Intent
 		trace            []string
 		groundingContext string
+		toolHandled      bool
+		toolReply        string
+		toolCard         Card
+		toolMessages     []ai.ToolMessage
 	)
 	draftPending := false
 	if !corr.match && convID.Valid && !draftStartsNewTopic(text) {
@@ -162,6 +167,22 @@ func (s *Service) HandleMessage(ctx context.Context, q *generated.Queries, userI
 		if isUpcomingSpendingAdvice(text) {
 			intent = ai.Intent{Kind: "weekly_spending_advice"}
 			trace = []string{"intent", "weekly_spending_advice"}
+		} else if s.AI != nil && s.AI.Available() {
+			outcome, matched, toolErr := s.tryHandleDataQuestionWithTools(ctx, readQ, userID, convID, text)
+			if matched {
+				if toolErr == nil {
+					toolHandled = true
+					toolReply = outcome.Reply
+					toolCard = outcome.Card
+					trace = outcome.Trace
+					toolMessages = outcome.Messages
+				} else {
+					intent, trace, groundingContext = s.interpretWithContextFallback(ctx, readQ, userID, convID, text)
+					trace = append([]string{"tool_loop_fallback"}, trace...)
+				}
+			} else {
+				intent, trace, groundingContext = s.interpretWithContextFallback(ctx, readQ, userID, convID, text)
+			}
 		} else {
 			intent, trace, groundingContext = s.interpretWithContextFallback(ctx, readQ, userID, convID, text)
 		}
@@ -196,6 +217,8 @@ func (s *Service) HandleMessage(ctx context.Context, q *generated.Queries, userI
 		)
 		if corr.match {
 			reply, card, err = s.applyCorrection(ctx, txQ, userID, corr)
+		} else if toolHandled {
+			reply, card = toolReply, toolCard
 		} else {
 			draftReply, draftCard, handled, draftErr := s.tryResolveDraft(ctx, txQ, userID, conversation.ID, text, in.Source, wc)
 			if handled {
@@ -228,7 +251,12 @@ func (s *Service) HandleMessage(ctx context.Context, q *generated.Queries, userI
 		if err != nil {
 			return err
 		}
-		traceJSON, err := json.Marshal(trace)
+		var traceJSON []byte
+		if toolHandled && len(toolMessages) > 0 {
+			traceJSON, err = encodePersistedToolTurn(trace, toolMessages)
+		} else {
+			traceJSON, err = json.Marshal(trace)
+		}
 		if err != nil {
 			return err
 		}
@@ -548,8 +576,13 @@ func (s *Service) interpret(ctx context.Context, q *generated.Queries, userID uu
 		accounts         []AccountDTO
 		financialContext string
 		history          []ai.HistoryEntry
+		loc              = period.Location("")
 	)
 	_ = s.runParallel(ctx, q,
+		func(gctx context.Context) error {
+			loc = s.location(gctx, q, userID)
+			return nil
+		},
 		func(gctx context.Context) error {
 			categories, _ = s.ListCategories(gctx, q, userID, "")
 			return nil
@@ -586,7 +619,8 @@ func (s *Service) interpret(ctx context.Context, q *generated.Queries, userID uu
 	intent, err := s.AI.ExtractIntent(aiCtx, text, ai.Context{
 		Categories: categoryNames,
 		Accounts:   accountNames,
-		Today:      s.NowUTC(),
+		Today:      s.Now().In(loc),
+		Timezone:   loc.String(),
 		Financial:  financialContext,
 		History:    history,
 	})
@@ -595,7 +629,7 @@ func (s *Service) interpret(ctx context.Context, q *generated.Queries, userID uu
 		return intent, trace, consultationGroundingContext(financialContext, history)
 	}
 	trace = append(trace, "ai_fallback")
-	return heuristicIntent(text, s.Now()), trace, ""
+	return heuristicIntent(text, s.Now().In(loc)), trace, ""
 }
 
 func consultationGroundingContext(financial string, history []ai.HistoryEntry) string {
@@ -637,7 +671,7 @@ func (s *Service) threadHistory(ctx context.Context, q *generated.Queries, userI
 	}
 	history := make([]ai.HistoryEntry, 0, len(rows))
 	for _, row := range rows {
-		if row.Content == nil || strings.TrimSpace(*row.Content) == "" {
+		if row.Role == "tool" || row.Content == nil || strings.TrimSpace(*row.Content) == "" {
 			continue
 		}
 		entry := ai.HistoryEntry{
@@ -652,6 +686,31 @@ func (s *Service) threadHistory(ctx context.Context, q *generated.Queries, userI
 	return history
 }
 
+func resolveQueryPeriod(text, intentKind, modelPeriod string, now time.Time, loc *time.Location) (periodKey string, ambiguous bool) {
+	if loc == nil {
+		loc = period.Location("")
+	}
+	phrase := period.ParseDatePhrase(text, now, loc)
+	switch intentKind {
+	case "spending_summary", "largest_transactions", "search":
+		if phrase.Status == period.PhraseAmbiguous {
+			return "", true
+		}
+		if phrase.Status == period.PhraseMatched {
+			return phrase.Range.PeriodKey(), false
+		}
+	case "delete_transaction":
+		if phrase.Status == period.PhraseMatched {
+			return phrase.Range.PeriodKey(), false
+		}
+	}
+	if trimmed := strings.TrimSpace(modelPeriod); trimmed != "" {
+		return trimmed, false
+	}
+	key, _ := detectPeriodPhraseAt(text, now, loc)
+	return key, false
+}
+
 func (s *Service) routeIntent(
 	ctx context.Context,
 	q *generated.Queries,
@@ -663,12 +722,20 @@ func (s *Service) routeIntent(
 	wc WriteContext,
 	groundingContext string,
 ) (string, Card, error) {
-	periodRaw := intent.Period
-	if periodRaw == "" {
-		periodRaw, _ = detectPeriodPhrase(strings.ToLower(text), s.Now().Year())
-	}
-
 	readQ := s.poolOr(q)
+	now := s.Now()
+	loc := s.location(ctx, readQ, userID)
+	periodRaw, ambiguousPeriod := resolveQueryPeriod(text, intent.Kind, intent.Period, now, loc)
+	if ambiguousPeriod {
+		msg := "Frasa tanggal pada pertanyaanmu masih ambigu. Bisa sebutkan tanggal atau rentang tanggal pastinya?"
+		return msg, Card{
+			Type:          "clarification",
+			Title:         "Periode belum jelas",
+			Body:          msg,
+			MissingFields: []string{"period"},
+			NeedsReply:    true,
+		}, nil
+	}
 
 	switch intent.Kind {
 	case "create_transaction":
@@ -720,7 +787,12 @@ func (s *Service) routeIntent(
 		if queryText == "" {
 			queryText = text
 		}
-		result, err := s.SearchTransactions(ctx, readQ, userID, queryText, 10)
+		var periodOverride, periodLabel string
+		if phrase := period.ParseDatePhrase(text, now, loc); phrase.Status == period.PhraseMatched {
+			periodOverride = periodRaw
+			periodLabel = phrase.Label
+		}
+		result, err := s.searchTransactionsWithPeriod(ctx, readQ, userID, queryText, periodOverride, periodLabel, 10)
 		if err != nil {
 			return "", Card{}, err
 		}
@@ -2043,8 +2115,9 @@ func draftStartsNewTopic(text string) bool {
 	}
 	lower := strings.ToLower(text)
 	for _, marker := range []string{
-		"berapa", "cari", "riwayat", "budget", "anggaran", "ringkasan", "total",
-		"paling besar", "termahal", "terbesar", "tampilkan", "lihat daftar",
+		"berapa", "cari", "riwayat", "budget", "anggaran", "ringkasan", "total", "pengeluaran",
+		"paling besar", "termahal", "terbesar", "tampilkan", "lihat daftar", "daftar transaksi",
+		"lihat transaksi", "cek transaksi",
 		"mengapa", "kenapa", "naik", "meningkat", "invoice", "faktur", "tagihan",
 		"estimasi", "proyeksi", "prediksi", "cash flow", "arus kas", "mutasi",
 		"bulan depan",
@@ -2187,6 +2260,9 @@ func (s *Service) GetConversation(ctx context.Context, q *generated.Queries, use
 	}
 	out := make([]MessageDTO, 0, len(rows))
 	for _, row := range rows {
+		if row.Role == "tool" {
+			continue
+		}
 		message := MessageDTO{
 			ID:        uuidString(row.ID),
 			Role:      row.Role,
