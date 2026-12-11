@@ -35,6 +35,7 @@ type oasSchema struct {
 	Nullable             bool                 `yaml:"nullable"`
 	AdditionalProperties *bool                `yaml:"additionalProperties"`
 	OneOf                []oasSchema          `yaml:"oneOf"`
+	AllOf                []oasSchema          `yaml:"allOf"`
 }
 
 type oasMediaType struct {
@@ -177,6 +178,12 @@ func (d *oasDocument) validate(schema *oasSchema, value any, path string, errs *
 			failures = append(failures, strings.Join(branch, "; "))
 		}
 		*errs = append(*errs, path+": value matches no oneOf branch ("+strings.Join(failures, " | ")+")")
+		return
+	}
+	if len(schema.AllOf) > 0 {
+		for i := range schema.AllOf {
+			d.validate(&schema.AllOf[i], value, path, errs)
+		}
 		return
 	}
 
@@ -457,6 +464,20 @@ func TestContractMatchesLiveAPI(t *testing.T) {
 		map[string]any{"version": 1, "targetAmount": 6000000}, "", http.StatusOK)
 	call(http.MethodGet, "/api/v1/purchase-advisor", "/api/v1/purchase-advisor?price=1500000", nil, "", http.StatusOK)
 	call(http.MethodDelete, "/api/v1/savings-goals/{id}", "/api/v1/savings-goals/"+goalID, nil, "", http.StatusOK)
+
+	// --- subscriptions -------------------------------------------------------
+	createdSub := call(http.MethodPost, "/api/v1/subscriptions", "/api/v1/subscriptions", map[string]any{
+		"name": "Contract Hosting", "amount": 150000,
+		"dueDate": futureDeadline(15), "cycle": "monthly", "notes": "Contract uji",
+	}, "", http.StatusCreated)
+	subID := dataID(t, createdSub)
+
+	call(http.MethodGet, "/api/v1/subscriptions", "/api/v1/subscriptions", nil, "", http.StatusOK)
+	call(http.MethodPatch, "/api/v1/subscriptions/{id}", "/api/v1/subscriptions/"+subID, map[string]any{
+		"name": "Contract Hosting Pro", "amount": 200000,
+		"dueDate": futureDeadline(20), "cycle": "monthly", "notes": "Diperbarui",
+	}, "", http.StatusOK)
+	call(http.MethodDelete, "/api/v1/subscriptions/{id}", "/api/v1/subscriptions/"+subID, nil, "", http.StatusOK)
 
 	// --- assistant (drives every reachable card type) ------------------------
 	assistantMessages := []string{

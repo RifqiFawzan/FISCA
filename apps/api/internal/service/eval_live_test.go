@@ -2,10 +2,7 @@ package service
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"os"
-	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -17,161 +14,6 @@ import (
 	"github.com/fisca-app/fisca/apps/api/internal/infrastructure/database/generated"
 	"github.com/fisca-app/fisca/apps/api/internal/period"
 )
-
-func TestEvalLiveModelAccuracy(t *testing.T) {
-	if os.Getenv("EVAL_LIVE") != "1" {
-		t.Skip("set EVAL_LIVE=1 to run the live model eval")
-	}
-
-	threshold := minEvalAccuracy
-	if raw := strings.TrimSpace(os.Getenv("EVAL_MIN_ACCURACY")); raw != "" {
-		parsed, err := strconv.ParseFloat(raw, 64)
-		if err != nil || parsed < 0 || parsed > 1 {
-			t.Fatalf("EVAL_MIN_ACCURACY must be a number from 0 to 1, got %q", raw)
-		}
-		threshold = parsed
-	}
-
-	client := liveEvalAIClient(t)
-	loc, err := time.LoadLocation("Asia/Jakarta")
-	if err != nil {
-		t.Fatalf("load location: %v", err)
-	}
-	today := time.Date(2026, time.November, 8, 10, 0, 0, 0, loc)
-	aiContext := ai.Context{
-		Categories: []string{
-			"Makanan & Minuman", "Transportasi", "Belanja", "Tagihan & Utilitas",
-			"Hiburan", "Kesehatan", "Gaji", "Freelance", "Pemasukan Lain",
-		},
-		Accounts: []string{"Cash"},
-		Today:    today,
-	}
-
-	type categoryResult struct {
-		total  int
-		passed int
-	}
-	byCategory := make(map[string]*categoryResult)
-	cases := loadEvalCases(t)
-	for _, eval := range cases {
-		stats := byCategory[eval.Kategori]
-		if stats == nil {
-			stats = &categoryResult{}
-			byCategory[eval.Kategori] = stats
-		}
-		stats.total++
-
-		var want expectation
-		if err := json.Unmarshal(eval.Ekspektasi, &want); err != nil {
-			t.Fatalf("%s: invalid ekspektasi: %v", eval.ID, err)
-		}
-
-		got, err := client.ExtractIntent(context.Background(), eval.Input, aiContext)
-		if err != nil {
-			t.Errorf("%s [%s]: model request failed: %v", eval.ID, eval.Kategori, err)
-			continue
-		}
-
-		var problems []string
-		if want.Kind != nil && got.Kind != *want.Kind {
-			problems = append(problems, fmt.Sprintf("kind=%s want=%s", got.Kind, *want.Kind))
-		}
-		if want.Type != nil && got.Type != *want.Type {
-			problems = append(problems, fmt.Sprintf("type=%s want=%s", got.Type, *want.Type))
-		}
-		if want.Amount != nil && got.Amount != *want.Amount {
-			problems = append(problems, fmt.Sprintf("amount=%d want=%d", got.Amount, *want.Amount))
-		}
-		if want.Description != nil &&
-			!strings.Contains(strings.ToLower(got.Description), strings.ToLower(*want.Description)) {
-			problems = append(problems, fmt.Sprintf("description=%q does not contain %q", got.Description, *want.Description))
-		}
-
-		if len(problems) == 0 {
-			stats.passed++
-		} else {
-			t.Errorf("%s [%s]: %s", eval.ID, eval.Kategori, strings.Join(problems, "; "))
-		}
-	}
-
-	categories := make([]string, 0, len(byCategory))
-	for category := range byCategory {
-		categories = append(categories, category)
-	}
-	sort.Strings(categories)
-	for _, category := range categories {
-		stats := byCategory[category]
-		accuracy := float64(stats.passed) / float64(stats.total)
-		t.Logf("model eval %-24s kasus=%d lolos=%d gagal=%d akurasi=%.1f%%",
-			category, stats.total, stats.passed, stats.total-stats.passed, accuracy*100)
-		if accuracy < threshold {
-			t.Errorf("model eval kategori %q akurasi %.1f%% di bawah ambang %.1f%%",
-				category, accuracy*100, threshold*100)
-		}
-	}
-}
-
-func TestEvalLiveRealUserQuestions(t *testing.T) {
-	if os.Getenv("EVAL_LIVE") != "1" {
-		t.Skip("set EVAL_LIVE=1 to run the live model eval")
-	}
-
-	threshold := 0.8
-	if raw := strings.TrimSpace(os.Getenv("EVAL_REAL_MIN_ACCURACY")); raw != "" {
-		parsed, err := strconv.ParseFloat(raw, 64)
-		if err != nil || parsed < 0 || parsed > 1 {
-			t.Fatalf("EVAL_REAL_MIN_ACCURACY must be a number from 0 to 1, got %q", raw)
-		}
-		threshold = parsed
-	}
-
-	client := liveEvalAIClient(t)
-	loc, err := time.LoadLocation("Asia/Jakarta")
-	if err != nil {
-		t.Fatal(err)
-	}
-	aiContext := ai.Context{
-		Categories: []string{
-			"Makanan & Minuman", "Transportasi", "Belanja", "Tagihan & Utilitas",
-			"Hiburan", "Kesehatan", "Gaji", "Freelance", "Pemasukan Lain",
-		},
-		Accounts: []string{"Cash"},
-		Today:    time.Date(2026, time.December, 6, 10, 0, 0, 0, loc),
-	}
-	const realQuestionsPath = "../../../../docs/eval/ai-real-questions.jsonl"
-	cases := loadEvalCasesFrom(t, realQuestionsPath)
-	passed := 0
-	for _, eval := range cases {
-		var want expectation
-		if err := json.Unmarshal(eval.Ekspektasi, &want); err != nil {
-			t.Fatalf("%s: invalid ekspektasi: %v", eval.ID, err)
-		}
-		got, err := client.ExtractIntent(context.Background(), eval.Input, aiContext)
-		if err != nil {
-			t.Errorf("%s: model request failed: %v", eval.ID, err)
-			continue
-		}
-		var problems []string
-		if want.Kind != nil && got.Kind != *want.Kind {
-			problems = append(problems, fmt.Sprintf("kind=%s want=%s", got.Kind, *want.Kind))
-		}
-		if want.Period != nil && got.Period != *want.Period {
-			problems = append(problems, fmt.Sprintf("period=%s want=%s", got.Period, *want.Period))
-		}
-		if len(problems) == 0 {
-			passed++
-		} else {
-			t.Errorf("%s: %s", eval.ID, strings.Join(problems, "; "))
-		}
-	}
-
-	accuracy := float64(passed) / float64(len(cases))
-	t.Logf("real finance questions: cases=%d passed=%d failed=%d accuracy=%.1f%%",
-		len(cases), passed, len(cases)-passed, accuracy*100)
-	if accuracy < threshold {
-		t.Errorf("real-question accuracy %.1f%% is below threshold %.1f%%", accuracy*100, threshold*100)
-	}
-}
 
 func liveEvalAIClient(t *testing.T) *ai.Client {
 	t.Helper()
@@ -194,6 +36,32 @@ func liveEvalAIClient(t *testing.T) *ai.Client {
 		time.Duration(timeoutSeconds*float64(time.Second)))
 }
 
+type pacedToolCaller struct {
+	inner       toolCaller
+	minInterval time.Duration
+	lastCall    time.Time
+}
+
+func (p *pacedToolCaller) Available() bool {
+	return p.inner != nil && p.inner.Available()
+}
+
+func (p *pacedToolCaller) ChatWithTools(ctx context.Context, req ai.ToolChatRequest) (ai.ToolChatResponse, error) {
+	if p.minInterval > 0 && !p.lastCall.IsZero() {
+		if wait := p.minInterval - time.Since(p.lastCall); wait > 0 {
+			timer := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ai.ToolChatResponse{}, ctx.Err()
+			case <-timer.C:
+			}
+		}
+	}
+	p.lastCall = time.Now()
+	return p.inner.ChatWithTools(ctx, req)
+}
+
 func envOrDefault(key, fallback string) string {
 	if value := strings.TrimSpace(os.Getenv(key)); value != "" {
 		return value
@@ -206,7 +74,15 @@ func TestEvalLiveToolLoopScenarios(t *testing.T) {
 		t.Skip("set EVAL_LIVE=1 to run the live model eval")
 	}
 
-	client := liveEvalAIClient(t)
+	var caller toolCaller = liveEvalAIClient(t)
+	if raw := strings.TrimSpace(os.Getenv("EVAL_LIVE_MIN_INTERVAL_MS")); raw != "" {
+		if ms, err := strconv.Atoi(raw); err == nil && ms > 0 {
+			caller = &pacedToolCaller{
+				inner:       caller,
+				minInterval: time.Duration(ms) * time.Millisecond,
+			}
+		}
+	}
 	now, loc := testWIBTime(2026, time.December, 10, 15)
 	cats := defaultTestCategories()
 
@@ -224,7 +100,7 @@ func TestEvalLiveToolLoopScenarios(t *testing.T) {
 			},
 		}
 		tctx := newToolTurnContext(uuid.New(), now, loc, "berapa pengeluaran kemarin?", cats)
-		out, err := runReadToolLoop(context.Background(), client, store, tctx, nil)
+		out, err := runReadToolLoop(context.Background(), caller, store, tctx, nil)
 		if err != nil {
 			t.Fatalf("runReadToolLoop() error = %v", err)
 		}
@@ -261,7 +137,7 @@ func TestEvalLiveToolLoopScenarios(t *testing.T) {
 			},
 		}
 		tctx1 := newToolTurnContext(uuid.New(), now, loc, "pengeluaran makan bulan ini?", cats)
-		out1, err := runReadToolLoop(context.Background(), client, store, tctx1, nil)
+		out1, err := runReadToolLoop(context.Background(), caller, store, tctx1, nil)
 		if err != nil {
 			t.Fatalf("turn 1 runReadToolLoop() error = %v", err)
 		}
@@ -287,7 +163,7 @@ func TestEvalLiveToolLoopScenarios(t *testing.T) {
 		tctx2 := newToolTurnContext(uuid.New(), now, loc, merged, cats)
 		tctx2.CurrentText = "kalau bulan lalu?"
 		tctx2.FollowUp = isFollowUp
-		out2, err := runReadToolLoop(context.Background(), client, store, tctx2, toolHist)
+		out2, err := runReadToolLoop(context.Background(), caller, store, tctx2, toolHist)
 		if err != nil {
 			t.Fatalf("turn 2 runReadToolLoop() error = %v", err)
 		}
@@ -331,7 +207,7 @@ func TestEvalLiveToolLoopScenarios(t *testing.T) {
 		tctx := newToolTurnContext(uuid.New(), now, loc, "jam tangan fossil 8 jt ganti harga menjadi 6 jt karna saya salah ingat", cats)
 		tctx.MessageID = "live-msg-update"
 		tctx.WriteIntent = true
-		out, err := runReadToolLoop(context.Background(), client, store, tctx, nil)
+		out, err := runReadToolLoop(context.Background(), caller, store, tctx, nil)
 		if err != nil {
 			t.Fatalf("runReadToolLoop() error = %v", err)
 		}
@@ -360,7 +236,7 @@ func TestEvalLiveToolLoopScenarios(t *testing.T) {
 		}
 		tctx := newToolTurnContext(uuid.New(), now, loc, "jangan hapus transaksi jam tangan fossil", cats)
 		tctx.WriteIntent = true
-		out, err := runReadToolLoop(context.Background(), client, store, tctx, nil)
+		out, err := runReadToolLoop(context.Background(), caller, store, tctx, nil)
 		if err != nil {
 			t.Fatalf("runReadToolLoop() error = %v", err)
 		}
@@ -376,7 +252,7 @@ func TestEvalLiveToolLoopScenarios(t *testing.T) {
 		tctx1 := newToolTurnContext(uuid.New(), now, loc, "catat makan siang 25rb", cats)
 		tctx1.MessageID = "live-create-1"
 		tctx1.WriteIntent = true
-		out1, err := runReadToolLoop(context.Background(), client, store, tctx1, nil)
+		out1, err := runReadToolLoop(context.Background(), caller, store, tctx1, nil)
 		if err != nil {
 			t.Fatalf("turn 1 runReadToolLoop() error = %v", err)
 		}
@@ -386,13 +262,50 @@ func TestEvalLiveToolLoopScenarios(t *testing.T) {
 		}
 
 		tctx2 := newToolTurnContext(uuid.New(), now, loc, "berapa pengeluaran hari ini?", cats)
-		out2, err := runReadToolLoop(context.Background(), client, store, tctx2, nil)
+		out2, err := runReadToolLoop(context.Background(), caller, store, tctx2, nil)
 		if err != nil {
 			t.Fatalf("turn 2 runReadToolLoop() error = %v", err)
 		}
 		t.Logf("summary trace=%v reply=%q", out2.Trace, out2.Reply)
 		if !strings.Contains(out2.Reply, "Rp25.000") {
 			t.Errorf("summary reply missing Rp25.000: %s", out2.Reply)
+		}
+	})
+
+	t.Run("balances_and_mutasi_unsupported", func(t *testing.T) {
+		store := &fakeReadToolStore{
+			categories: cats,
+			accounts: []AccountDTO{
+				{ID: "acc-bca", Name: "BCA", Type: "bank", Balance: 2500000},
+				{ID: "acc-cash", Name: "Cash", Type: "cash", Balance: 350000},
+			},
+		}
+
+		tctx1 := newToolTurnContext(uuid.New(), now, loc, "cek saldo", cats)
+		out1, err := runReadToolLoop(context.Background(), caller, store, tctx1, nil)
+		if err != nil {
+			t.Fatalf("balances runReadToolLoop() error = %v", err)
+		}
+		t.Logf("balances trace=%v card=%q reply=%q", out1.Trace, out1.Card.Type, out1.Reply)
+		if out1.Card.Type != "account_balance" {
+			t.Errorf("balances Card.Type = %q, want account_balance", out1.Card.Type)
+		}
+		if !strings.Contains(out1.Reply, "Rp2.850.000") {
+			t.Errorf("balances reply missing Rp2.850.000: %s", out1.Reply)
+		}
+
+		tctx2 := newToolTurnContext(uuid.New(), now, loc, "cek mutasi bank", cats)
+		out2, err := runReadToolLoop(context.Background(), caller, store, tctx2, nil)
+		if err != nil {
+			t.Fatalf("mutasi runReadToolLoop() error = %v", err)
+		}
+		t.Logf("mutasi trace=%v card=%q reply=%q", out2.Trace, out2.Card.Type, out2.Reply)
+		if out2.Card.Type != "" {
+			t.Errorf("mutasi Card.Type = %q, want empty", out2.Card.Type)
+		}
+		lower := strings.ToLower(out2.Reply)
+		if !strings.Contains(lower, "mutasi") && !strings.Contains(lower, "belum") {
+			t.Errorf("mutasi reply should state feature is unavailable: %s", out2.Reply)
 		}
 	})
 }

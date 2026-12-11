@@ -1,7 +1,6 @@
 package service
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -69,72 +68,6 @@ func TestHeuristicIntentHandlesUserQuestions(t *testing.T) {
 				t.Errorf("heuristicIntent(%q).Period = %q, want %q", tc.input, got.Period, tc.wantPeriod)
 			}
 		})
-	}
-}
-
-func TestNeedsFinancialContext(t *testing.T) {
-	tests := []struct {
-		text string
-		want bool
-	}{
-		{text: "catat kopi 18rb", want: false},
-		{text: "mengapa pengeluaran naik", want: true},
-		{text: "apakah kopi 18rb mahal", want: true},
-		{text: "catat kopi 18rb?", want: true},
-	}
-	for _, test := range tests {
-		if got := needsFinancialContext(test.text); got != test.want {
-			t.Errorf("needsFinancialContext(%q) = %v, want %v", test.text, got, test.want)
-		}
-	}
-}
-
-func TestCardStatsDigestExtractsStoredStatistics(t *testing.T) {
-	rawComp, _ := json.Marshal(Card{
-		Type:  "spending_comparison",
-		Title: "Perbandingan pengeluaran",
-		Comparison: &SpendingComparisonDTO{
-			Period:   PeriodDTO{Label: "Desember 2026"},
-			Previous: PeriodDTO{Label: "November 2026"},
-			Current:  SummaryDTO{Expense: 2100000},
-			Prior:    SummaryDTO{Expense: 1500000},
-			Delta:    SummaryDTO{Expense: 600000},
-			Categories: []CategoryDeltaDTO{
-				{Name: "Makan", Delta: 600000},
-			},
-		},
-	})
-	digest := cardStatsDigest(rawComp)
-	for _, want := range []string{"Desember 2026", "2.100.000", "November 2026", "1.500.000", "+Rp600.000", "Makan"} {
-		if !strings.Contains(digest, want) {
-			t.Errorf("spending_comparison digest missing %q: %s", want, digest)
-		}
-	}
-
-	rawForecast, _ := json.Marshal(Card{
-		Type:  "cash_flow_forecast",
-		Title: "Estimasi",
-		Forecast: &CashFlowForecastDTO{
-			Period:               PeriodDTO{Label: "Januari 2027"},
-			MonthsAnalyzed:       3,
-			BaselineIncome:       5000000,
-			BaselineExpense:      2000000,
-			ScheduledPayables:    350000,
-			ScheduledReceivables: 2500000,
-			EstimatedIncome:      7500000,
-			EstimatedExpense:     2350000,
-			EstimatedNet:         5150000,
-		},
-	})
-	fcDigest := cardStatsDigest(rawForecast)
-	for _, want := range []string{"Januari 2027", "7.500.000", "2.350.000", "+Rp5.150.000", "basis 3 bln"} {
-		if !strings.Contains(fcDigest, want) {
-			t.Errorf("cash_flow_forecast digest missing %q: %s", want, fcDigest)
-		}
-	}
-
-	if got := cardStatsDigest([]byte("invalid-json")); got != "" {
-		t.Errorf("expected empty digest for invalid json, got %q", got)
 	}
 }
 

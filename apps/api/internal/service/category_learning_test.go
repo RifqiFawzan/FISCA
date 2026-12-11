@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+
+	"github.com/fisca-app/fisca/apps/api/internal/ai"
 )
 
 // ---------------------------------------------------------------------------
@@ -78,6 +80,15 @@ func TestSuggestLearnedCategoryAmbiguityIsIgnored(t *testing.T) {
 
 func mustCreateCategory(t *testing.T, svc *Service, ctx context.Context, userID uuid.UUID, name, kind string) CategoryDTO {
 	t.Helper()
+	existing, err := svc.ListCategories(ctx, svc.Q, userID, kind)
+	if err != nil {
+		t.Fatalf("list categories %q: %v", name, err)
+	}
+	for _, category := range existing {
+		if strings.EqualFold(category.Name, name) {
+			return category
+		}
+	}
 	category, err := svc.CreateCategory(ctx, svc.Q, userID, CreateCategoryInput{Name: name, Kind: kind})
 	if err != nil {
 		t.Fatalf("create category %q: %v", name, err)
@@ -120,7 +131,20 @@ func TestAssistantLearnsCategoryFromUserCorrection(t *testing.T) {
 	to := mustCreateCategory(t, svc, ctx, userID, "Bensin", "expense")
 	recordUserCategoryCorrection(t, svc, ctx, userID, "Pertamax full tank", from.ID, to.ID, "user")
 
-	stubAssistantAI(t, svc, `{"kind":"create_transaction","type":"expense","amount":50000,"description":"Pertamax full tank","confidence":0.99}`)
+	stubAssistantToolCalls(t, svc,
+		func(_ *testing.T, _ map[string]any) []ai.ToolCall {
+			return []ai.ToolCall{makeToolCall("tc_1", "create_transaction", map[string]any{
+				"type":        "expense",
+				"amount":      50000,
+				"description": "Pertamax full tank",
+			})}
+		},
+		func(_ *testing.T, _ map[string]any) []ai.ToolCall {
+			return []ai.ToolCall{makeToolCall("tc_2", "finish", map[string]any{
+				"resultIds": []string{"res_1"},
+			})}
+		},
+	)
 	out, err := svc.HandleMessage(ctx, svc.Q, userID, AssistantRequest{Text: "catat pertamax full tank 50rb"}, WriteContext{})
 	if err != nil {
 		t.Fatalf("handle message: %v", err)
@@ -142,7 +166,20 @@ func TestAssistantLearnsCategoryStronglySimilarDescription(t *testing.T) {
 	to := mustCreateCategory(t, svc, ctx, userID, "Ngopi Bareng", "expense")
 	recordUserCategoryCorrection(t, svc, ctx, userID, "Kopi susu gula aren", from.ID, to.ID, "user")
 
-	stubAssistantAI(t, svc, `{"kind":"create_transaction","type":"expense","amount":18000,"description":"Kopi susu","confidence":0.99}`)
+	stubAssistantToolCalls(t, svc,
+		func(_ *testing.T, _ map[string]any) []ai.ToolCall {
+			return []ai.ToolCall{makeToolCall("tc_1", "create_transaction", map[string]any{
+				"type":        "expense",
+				"amount":      18000,
+				"description": "Kopi susu",
+			})}
+		},
+		func(_ *testing.T, _ map[string]any) []ai.ToolCall {
+			return []ai.ToolCall{makeToolCall("tc_2", "finish", map[string]any{
+				"resultIds": []string{"res_1"},
+			})}
+		},
+	)
 	out, err := svc.HandleMessage(ctx, svc.Q, userID, AssistantRequest{Text: "beli kopi susu 18rb"}, WriteContext{})
 	if err != nil {
 		t.Fatalf("handle message: %v", err)
@@ -164,7 +201,20 @@ func TestAssistantDoesNotLearnFromAIActor(t *testing.T) {
 	to := mustCreateCategory(t, svc, ctx, userID, "Bensin", "expense")
 	recordUserCategoryCorrection(t, svc, ctx, userID, "Pertamax full tank", from.ID, to.ID, "ai")
 
-	stubAssistantAI(t, svc, `{"kind":"create_transaction","type":"expense","amount":50000,"description":"Pertamax full tank","confidence":0.99}`)
+	stubAssistantToolCalls(t, svc,
+		func(_ *testing.T, _ map[string]any) []ai.ToolCall {
+			return []ai.ToolCall{makeToolCall("tc_1", "create_transaction", map[string]any{
+				"type":        "expense",
+				"amount":      50000,
+				"description": "Pertamax full tank",
+			})}
+		},
+		func(_ *testing.T, _ map[string]any) []ai.ToolCall {
+			return []ai.ToolCall{makeToolCall("tc_2", "finish", map[string]any{
+				"resultIds": []string{"res_1"},
+			})}
+		},
+	)
 	out, err := svc.HandleMessage(ctx, svc.Q, userID, AssistantRequest{Text: "catat pertamax full tank 50rb"}, WriteContext{})
 	if err != nil {
 		t.Fatalf("handle message: %v", err)
@@ -201,7 +251,21 @@ func TestAssistantDoesNotOverrideExplicitAICategory(t *testing.T) {
 		t.Fatal("default Transportasi category missing")
 	}
 
-	stubAssistantAI(t, svc, `{"kind":"create_transaction","type":"expense","amount":50000,"description":"Pertamax full tank","categoryName":"Transportasi","confidence":0.99}`)
+	stubAssistantToolCalls(t, svc,
+		func(_ *testing.T, _ map[string]any) []ai.ToolCall {
+			return []ai.ToolCall{makeToolCall("tc_1", "create_transaction", map[string]any{
+				"type":        "expense",
+				"amount":      50000,
+				"description": "Pertamax full tank",
+				"category":    "Transportasi",
+			})}
+		},
+		func(_ *testing.T, _ map[string]any) []ai.ToolCall {
+			return []ai.ToolCall{makeToolCall("tc_2", "finish", map[string]any{
+				"resultIds": []string{"res_1"},
+			})}
+		},
+	)
 	out, err := svc.HandleMessage(ctx, svc.Q, userID, AssistantRequest{Text: "catat pertamax full tank 50rb"}, WriteContext{})
 	if err != nil {
 		t.Fatalf("handle message: %v", err)
@@ -223,9 +287,27 @@ func TestAssistantLearnsCategoryForMultiTransaction(t *testing.T) {
 	to := mustCreateCategory(t, svc, ctx, userID, "Ngopi Bareng", "expense")
 	recordUserCategoryCorrection(t, svc, ctx, userID, "Kopi susu gula aren", from.ID, to.ID, "user")
 
-	stubAssistantAI(t, svc, `{"kind":"create_transaction","type":"expense","amount":35000,"confidence":0.99,"items":[`+
-		`{"type":"expense","amount":15000,"description":"Roti"},`+
-		`{"type":"expense","amount":20000,"description":"Kopi susu"}]}`)
+	stubAssistantToolCalls(t, svc,
+		func(_ *testing.T, _ map[string]any) []ai.ToolCall {
+			return []ai.ToolCall{
+				makeToolCall("tc_1", "create_transaction", map[string]any{
+					"type":        "expense",
+					"amount":      15000,
+					"description": "Roti",
+				}),
+				makeToolCall("tc_2", "create_transaction", map[string]any{
+					"type":        "expense",
+					"amount":      20000,
+					"description": "Kopi susu",
+				}),
+			}
+		},
+		func(_ *testing.T, _ map[string]any) []ai.ToolCall {
+			return []ai.ToolCall{makeToolCall("tc_3", "finish", map[string]any{
+				"resultIds": []string{"res_1", "res_2"},
+			})}
+		},
+	)
 	out, err := svc.HandleMessage(ctx, svc.Q, userID, AssistantRequest{Text: "beli roti 15rb dan kopi susu 20rb"}, WriteContext{})
 	if err != nil {
 		t.Fatalf("handle message: %v", err)

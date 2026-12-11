@@ -7,10 +7,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 )
 
-func TestExtractIntentSendsModelParameters(t *testing.T) {
+func TestChatWithToolsSendsModelParameters(t *testing.T) {
 	for _, test := range []struct {
 		model      string
 		wantParams map[string]any
@@ -21,11 +20,11 @@ func TestExtractIntentSendsModelParameters(t *testing.T) {
 		},
 		{
 			model:      "gemini-flash-latest",
-			wantParams: map[string]any{"temperature": 0.1, "reasoning_effort": "low"},
+			wantParams: map[string]any{"temperature": 0.0, "reasoning_effort": "low"},
 		},
-		{model: "gemini-2.0-flash", wantParams: map[string]any{"temperature": 0.1}},
+		{model: "gemini-2.0-flash", wantParams: map[string]any{"temperature": 0.0}},
 		{model: "gpt-6.2-astra"},
-		{model: "gpt-4o-mini", wantParams: map[string]any{"temperature": 0.1}},
+		{model: "gpt-4o-mini", wantParams: map[string]any{"temperature": 0.0}},
 	} {
 		t.Run(test.model, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -42,95 +41,19 @@ func TestExtractIntentSendsModelParameters(t *testing.T) {
 						t.Errorf("%s = %v (present: %v), want %v (present: %v)", param, got, sent, want, expected)
 					}
 				}
-				_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"kind\":\"balance\"}"}}]}`))
+				_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"","tool_calls":[{"id":"tc_1","type":"function","function":{"name":"finish","arguments":"{}"}}]}}]}`))
 			}))
 			defer server.Close()
 
 			client := New("test-key", server.URL, "", test.model, "", "", 0)
-			intent, err := client.ExtractIntent(context.Background(), "cek saldo", Context{})
-			if err != nil || intent.Kind != "balance" {
-				t.Fatalf("ExtractIntent() = %q, %v, want balance", intent.Kind, err)
+			resp, err := client.ChatWithTools(context.Background(), ToolChatRequest{
+				Messages: []ToolMessage{{Role: "user", Content: "cek saldo"}},
+				Tools:    []ToolDefinition{{Type: "function", Function: ToolFunctionDef{Name: "finish", Parameters: map[string]any{"type": "object"}}}},
+			})
+			if err != nil || len(resp.ToolCalls) != 1 || resp.ToolCalls[0].Function.Name != "finish" {
+				t.Fatalf("ChatWithTools() = %+v, %v, want 1 finish tool call", resp.ToolCalls, err)
 			}
 		})
-	}
-}
-
-func TestParseIntentAcceptsNumericStringsAndWrappedJSON(t *testing.T) {
-	tests := []struct {
-		name       string
-		fields     string
-		wantAmount int64
-		wantScore  float64
-	}{
-		{name: "decimal amount", fields: `"amount":25000.0,"confidence":0.9`, wantAmount: 25000, wantScore: 0.9},
-		{name: "string amount", fields: `"amount":"25000","confidence":0.9`, wantAmount: 25000, wantScore: 0.9},
-		{name: "string confidence", fields: `"amount":25000,"confidence":"0.9"`, wantAmount: 25000, wantScore: 0.9},
-		{name: "number confidence", fields: `"amount":25000,"confidence":0.9`, wantAmount: 25000, wantScore: 0.9},
-		{name: "wrapped JSON", fields: `"amount":"25000.0","confidence":"0.9"`, wantAmount: 25000, wantScore: 0.9},
-		{name: "valid JSON control", fields: `"amount":25000,"confidence":0.9`, wantAmount: 25000, wantScore: 0.9},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			raw := []byte(`{"kind":"create_transaction",` + test.fields + `}`)
-			if test.name == "wrapped JSON" {
-				raw = []byte(`Model result: {"kind":"create_transaction",` + test.fields + `} done.`)
-			}
-			intent, err := parseIntent(raw)
-			if err != nil {
-				t.Fatalf("parseIntent() error = %v", err)
-			}
-			if intent.Amount != test.wantAmount || intent.Confidence != test.wantScore {
-				t.Fatalf("parsed amount/confidence = %d/%.1f, want %d/%.1f",
-					intent.Amount, intent.Confidence, test.wantAmount, test.wantScore)
-			}
-		})
-	}
-}
-
-func TestParseIntentWithoutJSONObjectReturnsError(t *testing.T) {
-	if _, err := parseIntent([]byte("no JSON here")); err == nil {
-		t.Fatal("parseIntent() succeeded without a JSON object")
-	}
-}
-
-func TestExtractIntentPromptUsesUserTimezoneToday(t *testing.T) {
-	loc, err := time.LoadLocation("Asia/Jakarta")
-	if err != nil {
-		t.Fatalf("load location: %v", err)
-	}
-	utcInstant := time.Date(2026, time.December, 9, 17, 30, 0, 0, time.UTC)
-
-	var systemPrompt string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			Messages []struct {
-				Role    string `json:"role"`
-				Content string `json:"content"`
-			} `json:"messages"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Errorf("decode request: %v", err)
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		if len(body.Messages) > 0 {
-			systemPrompt = body.Messages[0].Content
-		}
-		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"kind\":\"spending_summary\"}"}}]}`))
-	}))
-	defer server.Close()
-
-	client := New("test-key", server.URL, "", "gpt-4o-mini", "", "", 0)
-	_, err = client.ExtractIntent(context.Background(), "pengeluaran hari ini", Context{
-		Today:    utcInstant.In(loc),
-		Timezone: loc.String(),
-	})
-	if err != nil {
-		t.Fatalf("ExtractIntent() error = %v", err)
-	}
-	if !strings.Contains(systemPrompt, "Hari ini: 2026-12-10 (Asia/Jakarta)") {
-		t.Errorf("system prompt missing local today in Asia/Jakarta: got snippet %q", systemPrompt)
 	}
 }
 

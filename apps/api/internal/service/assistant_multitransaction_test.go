@@ -2,10 +2,8 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,7 +16,7 @@ func TestAssistantCreatesAIItemsAndClarifiesBareDescriptions(t *testing.T) {
 	tests := []struct {
 		name         string
 		text         string
-		intent       string
+		steps        []scriptedOpenAIStep
 		wantTypes    []string
 		wantAmounts  []int64
 		wantCategory string
@@ -27,18 +25,60 @@ func TestAssistantCreatesAIItemsAndClarifiesBareDescriptions(t *testing.T) {
 		{
 			name: "income and expense",
 			text: "gaji 5jt dan beli kopi 20rb",
-			intent: `{"kind":"create_transaction","type":"expense","amount":5020000,"confidence":0.99,"items":[` +
-				`{"type":"income","amount":5000000,"description":"Gaji","categoryName":"Gaji"},` +
-				`{"type":"expense","amount":20000,"description":"Kopi","categoryName":"Makanan & Minuman"}]}`,
+			steps: []scriptedOpenAIStep{
+				func(_ *testing.T, _ map[string]any) []ai.ToolCall {
+					return []ai.ToolCall{
+						makeToolCall("tc_1", "create_transaction", map[string]any{
+							"type":        "income",
+							"amount":      5000000,
+							"description": "Gaji",
+							"category":    "Gaji",
+						}),
+						makeToolCall("tc_2", "create_transaction", map[string]any{
+							"type":        "expense",
+							"amount":      20000,
+							"description": "Kopi",
+							"category":    "Makanan & Minuman",
+						}),
+					}
+				},
+				func(_ *testing.T, _ map[string]any) []ai.ToolCall {
+					return []ai.ToolCall{makeToolCall("tc_3", "finish", map[string]any{
+						"resultIds": []string{"res_1", "res_2"},
+						"note":      "Keduanya sudah dicatat.",
+					})}
+				},
+			},
 			wantTypes:   []string{"income", "expense"},
 			wantAmounts: []int64{5_000_000, 20_000},
 		},
 		{
 			name: "AI categories",
 			text: "beli roti 15rb dan kopi 20rb",
-			intent: `{"kind":"create_transaction","type":"expense","amount":35000,"confidence":0.99,"items":[` +
-				`{"type":"expense","amount":15000,"description":"Roti","categoryName":"Makanan & Minuman"},` +
-				`{"type":"expense","amount":20000,"description":"Kopi","categoryName":"Makanan & Minuman"}]}`,
+			steps: []scriptedOpenAIStep{
+				func(_ *testing.T, _ map[string]any) []ai.ToolCall {
+					return []ai.ToolCall{
+						makeToolCall("tc_1", "create_transaction", map[string]any{
+							"type":        "expense",
+							"amount":      15000,
+							"description": "Roti",
+							"category":    "Makanan & Minuman",
+						}),
+						makeToolCall("tc_2", "create_transaction", map[string]any{
+							"type":        "expense",
+							"amount":      20000,
+							"description": "Kopi",
+							"category":    "Makanan & Minuman",
+						}),
+					}
+				},
+				func(_ *testing.T, _ map[string]any) []ai.ToolCall {
+					return []ai.ToolCall{makeToolCall("tc_3", "finish", map[string]any{
+						"resultIds": []string{"res_1", "res_2"},
+						"note":      "Keduanya sudah dicatat.",
+					})}
+				},
+			},
 			wantTypes:    []string{"expense", "expense"},
 			wantAmounts:  []int64{15_000, 20_000},
 			wantCategory: "Makanan & Minuman",
@@ -46,9 +86,32 @@ func TestAssistantCreatesAIItemsAndClarifiesBareDescriptions(t *testing.T) {
 		{
 			name: "bare descriptions",
 			text: "bayar 50rb dan beli 20rb",
-			intent: `{"kind":"create_transaction","type":"expense","amount":70000,"confidence":0.99,"items":[` +
-				`{"type":"expense","amount":50000,"description":"Bayar"},` +
-				`{"type":"expense","amount":20000,"description":"Beli"}]}`,
+			steps: []scriptedOpenAIStep{
+				func(_ *testing.T, _ map[string]any) []ai.ToolCall {
+					return []ai.ToolCall{
+						makeToolCall("tc_1", "create_transaction", map[string]any{
+							"type":        "expense",
+							"amount":      50000,
+							"description": "Bayar",
+						}),
+						makeToolCall("tc_2", "create_transaction", map[string]any{
+							"type":        "expense",
+							"amount":      20000,
+							"description": "Beli",
+						}),
+					}
+				},
+				func(t *testing.T, body map[string]any) []ai.ToolCall {
+					toolMsg := lastOpenAIToolMessage(body)
+					if !strings.Contains(toolMsg, `"done":false`) || !strings.Contains(toolMsg, "Deskripsi terlalu umum") {
+						t.Fatalf("expected generic description block, got %s", toolMsg)
+					}
+					return []ai.ToolCall{makeToolCall("tc_3", "finish", map[string]any{
+						"resultIds": []string{},
+						"askUser":   "Sebutkan objek transaksi yang dimaksud, misalnya bayar listrik 50rb.",
+					})}
+				},
+			},
 			wantClarify: true,
 		},
 	}
@@ -57,17 +120,7 @@ func TestAssistantCreatesAIItemsAndClarifiesBareDescriptions(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			svc, pool := newResetEnv(t)
 			svc.Cfg.AITimeout = 5 * time.Second
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				response := map[string]any{
-					"choices": []any{
-						map[string]any{"message": map[string]string{"content": test.intent}},
-					},
-				}
-				_ = json.NewEncoder(w).Encode(response)
-			}))
-			defer server.Close()
-			svc.AI = ai.New("test-key", server.URL, "", "test-model", "", "", 5*time.Second)
-			svc.AI.HTTP = server.Client()
+			stubAssistantToolCalls(t, svc, test.steps...)
 
 			ctx := context.Background()
 			userID := uuid.New()

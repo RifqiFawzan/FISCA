@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -145,7 +146,20 @@ func TestAssistantCategoryBudgetProposalPreservesOverallAndOtherAllocations(t *t
 	if err != nil {
 		t.Fatalf("create budget: %v", err)
 	}
-	stubAssistantAI(t, svc, `{"kind":"proposal","amount":2000000,"categoryName":"Makanan","confidence":0.99}`)
+	stubAssistantToolCalls(t, svc,
+		func(_ *testing.T, _ map[string]any) []ai.ToolCall {
+			return []ai.ToolCall{makeToolCall("tc_1", "create_budget_proposal", map[string]any{
+				"amount":   2_000_000,
+				"category": "Makanan",
+			})}
+		},
+		func(_ *testing.T, _ map[string]any) []ai.ToolCall {
+			return []ai.ToolCall{makeToolCall("tc_2", "finish", map[string]any{
+				"resultIds": []string{"res_1"},
+				"note":      "Proposal sudah disiapkan.",
+			})}
+		},
+	)
 
 	out, err := svc.HandleMessage(ctx, svc.Q, userID, AssistantRequest{Text: "naikkan budget makan jadi 2jt"}, WriteContext{})
 	if err != nil {
@@ -175,7 +189,24 @@ func TestAssistantCategoryBudgetProposalPreservesOverallAndOtherAllocations(t *t
 		t.Fatalf("fixture overall limit = %d, want 5000000", budget.OverallLimit)
 	}
 
-	stubAssistantAI(t, svc, `{"kind":"proposal","amount":5000000,"categoryName":"Makanan","confidence":0.99}`)
+	stubAssistantToolCalls(t, svc,
+		func(_ *testing.T, _ map[string]any) []ai.ToolCall {
+			return []ai.ToolCall{makeToolCall("tc_1", "create_budget_proposal", map[string]any{
+				"amount":   5_000_000,
+				"category": "Makanan",
+			})}
+		},
+		func(t *testing.T, body map[string]any) []ai.ToolCall {
+			toolMsg := lastOpenAIToolMessage(body)
+			if !strings.Contains(toolMsg, `"done":false`) || !strings.Contains(toolMsg, "Rp5.000.000") {
+				t.Fatalf("expected budget cap block referencing Rp5.000.000, got %s", toolMsg)
+			}
+			return []ai.ToolCall{makeToolCall("tc_2", "finish", map[string]any{
+				"resultIds": []string{},
+				"askUser":   "Total alokasi melebihi batas total budget Rp5.000.000. Sebutkan nominal yang lebih kecil.",
+			})}
+		},
+	)
 	overLimit, err := svc.HandleMessage(ctx, svc.Q, userID, AssistantRequest{Text: "naikkan budget makan jadi 5jt"}, WriteContext{})
 	if err != nil {
 		t.Fatalf("handle over-limit message: %v", err)
@@ -194,7 +225,25 @@ func TestAssistantCategoryBudgetProposalPreservesOverallAndOtherAllocations(t *t
 
 func TestAssistantRejectsPayableCreateTransactionType(t *testing.T) {
 	svc, userID, ctx := newAssistantRegressionEnv(t)
-	stubAssistantAI(t, svc, `{"kind":"create_transaction","type":"payable","amount":50000,"description":"Tagihan listrik","confidence":0.99}`)
+	stubAssistantToolCalls(t, svc,
+		func(_ *testing.T, _ map[string]any) []ai.ToolCall {
+			return []ai.ToolCall{makeToolCall("tc_1", "create_transaction", map[string]any{
+				"type":        "payable",
+				"amount":      50000,
+				"description": "Tagihan listrik",
+			})}
+		},
+		func(t *testing.T, body map[string]any) []ai.ToolCall {
+			toolMsg := lastOpenAIToolMessage(body)
+			if !strings.Contains(toolMsg, `"done":false`) || !strings.Contains(toolMsg, "expense, income, atau transfer") {
+				t.Fatalf("expected unsupported transaction type rejection, got %s", toolMsg)
+			}
+			return []ai.ToolCall{makeToolCall("tc_2", "finish", map[string]any{
+				"resultIds": []string{},
+				"askUser":   "Tipe transaksi yang didukung adalah pemasukan, pengeluaran, atau transfer.",
+			})}
+		},
+	)
 
 	out, err := svc.HandleMessage(ctx, svc.Q, userID, AssistantRequest{Text: "catat tagihan listrik 50rb"}, WriteContext{})
 	if err != nil {
@@ -214,7 +263,32 @@ func TestAssistantRejectsPayableCreateTransactionType(t *testing.T) {
 
 func TestAssistantRejectsInvoiceTypeInMultiTransaction(t *testing.T) {
 	svc, userID, ctx := newAssistantRegressionEnv(t)
-	stubAssistantAI(t, svc, `{"kind":"create_transaction","type":"expense","amount":70000,"confidence":0.99,"items":[{"type":"expense","amount":20000,"description":"Kopi"},{"type":"payable","amount":50000,"description":"Tagihan listrik"}]}`)
+	stubAssistantToolCalls(t, svc,
+		func(_ *testing.T, _ map[string]any) []ai.ToolCall {
+			return []ai.ToolCall{
+				makeToolCall("tc_1", "create_transaction", map[string]any{
+					"type":        "expense",
+					"amount":      20000,
+					"description": "Kopi",
+				}),
+				makeToolCall("tc_2", "create_transaction", map[string]any{
+					"type":        "payable",
+					"amount":      50000,
+					"description": "Tagihan listrik",
+				}),
+			}
+		},
+		func(t *testing.T, body map[string]any) []ai.ToolCall {
+			toolMsg := lastOpenAIToolMessage(body)
+			if !strings.Contains(toolMsg, `"done":false`) {
+				t.Fatalf("expected atomic batch rejection, got %s", toolMsg)
+			}
+			return []ai.ToolCall{makeToolCall("tc_3", "finish", map[string]any{
+				"resultIds": []string{},
+				"askUser":   "Tipe transaksi payable tidak didukung. Sebutkan tipe transaksi yang benar.",
+			})}
+		},
+	)
 
 	out, err := svc.HandleMessage(ctx, svc.Q, userID, AssistantRequest{Text: "beli kopi 20rb dan catat tagihan listrik 50rb"}, WriteContext{})
 	if err != nil {
@@ -234,7 +308,20 @@ func TestAssistantRejectsInvoiceTypeInMultiTransaction(t *testing.T) {
 
 func TestAssistantRejectsUngroundedConsultationAmount(t *testing.T) {
 	svc, userID, ctx := newAssistantRegressionEnv(t)
-	stubAssistantAI(t, svc, `{"kind":"consultation","answer":"Pengeluaranmu bulan ini mencapai Rp999.999.999.","withCard":false,"confidence":0.99}`)
+	stubAssistantToolCalls(t, svc,
+		func(_ *testing.T, _ map[string]any) []ai.ToolCall {
+			return []ai.ToolCall{makeToolCall("tc_1", "finish", map[string]any{
+				"resultIds": []string{},
+				"advice":    "Pengeluaranmu bulan ini mencapai Rp999.999.999.",
+			})}
+		},
+		func(_ *testing.T, _ map[string]any) []ai.ToolCall {
+			return []ai.ToolCall{makeToolCall("tc_2", "finish", map[string]any{
+				"resultIds": []string{},
+				"advice":    "Pengeluaranmu bulan ini mencapai Rp999.999.999.",
+			})}
+		},
+	)
 
 	out, err := svc.HandleMessage(ctx, svc.Q, userID, AssistantRequest{Text: "bagaimana pengeluaranku?"}, WriteContext{})
 	if err != nil {
@@ -263,17 +350,54 @@ func newAssistantRegressionEnv(t *testing.T) (*Service, uuid.UUID, context.Conte
 	return svc, userID, ctx
 }
 
-func stubAssistantAI(t *testing.T, svc *Service, intent string) {
+type scriptedOpenAIStep func(t *testing.T, body map[string]any) []ai.ToolCall
+
+func stubAssistantToolCalls(t *testing.T, svc *Service, steps ...scriptedOpenAIStep) {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	var (
+		mu  sync.Mutex
+		idx int
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatalf("decode tool request: %v", err)
+		}
+		mu.Lock()
+		stepIdx := idx
+		idx++
+		mu.Unlock()
+		if stepIdx >= len(steps) {
+			t.Fatalf("unexpected AI step %d (only %d scripted)", stepIdx+1, len(steps))
+		}
+		calls := steps[stepIdx](t, body)
 		response := map[string]any{
 			"choices": []any{
-				map[string]any{"message": map[string]string{"content": intent}},
+				map[string]any{
+					"message": map[string]any{
+						"role":       "assistant",
+						"content":    "",
+						"tool_calls": calls,
+					},
+				},
 			},
 		}
+		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(response)
 	}))
 	t.Cleanup(server.Close)
 	svc.AI = ai.New("test-key", server.URL, "", "test-model", "", "", 5*time.Second)
 	svc.AI.HTTP = server.Client()
+}
+
+func lastOpenAIToolMessage(body map[string]any) string {
+	rawMsgs, _ := body["messages"].([]any)
+	for i := len(rawMsgs) - 1; i >= 0; i-- {
+		m, _ := rawMsgs[i].(map[string]any)
+		if m["role"] == "tool" {
+			content, _ := m["content"].(string)
+			return content
+		}
+	}
+	return ""
 }
