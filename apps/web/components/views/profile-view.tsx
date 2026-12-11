@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { Bell, Globe, LogOut, Plus, Tag, Trash2, UserRound, Wallet } from "lucide-react";
+import { Bell, Globe, LogOut, Pencil, Plus, Tag, Trash2, UserRound, Wallet } from "lucide-react";
 
 import { api, errorMessage, type Account, type Category, type User } from "@/lib/api";
 import { signOut } from "@/lib/session";
@@ -13,6 +13,7 @@ import {
   sendTestBrowserNotification,
   useBrowserNotificationPermission,
 } from "@/components/finance/alerts-center-card";
+import { EditAccountSheet, accountTypeLabel } from "@/components/finance/edit-account-sheet";
 import { PageHeader } from "@/components/ui/page-header";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -38,6 +39,7 @@ export function ProfileView() {
   const action = useAction();
   const router = useRouter();
   const [accountOpen, setAccountOpen] = useState(false);
+  const [editingAccount, setEditingAccount] = useState<Account | null>(null);
   const [categoryOpen, setCategoryOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [confirmTarget, setConfirmTarget] = useState<
@@ -208,10 +210,10 @@ export function ProfileView() {
           </div>
 
           <div className="flex min-w-0 flex-col gap-5 xl:col-span-8 xl:row-start-1">
-            <Card>
+            <Card id="akun-dompet" className="scroll-mt-6">
               <CardHeader
                 title="Akun & Dompet"
-                description="Saldo dihitung dari catatan transaksi, tidak bisa diubah manual."
+                description="Kelola nama, jenis, dan penyesuaian saldo akun. Saldo tetap dihitung dari saldo awal dan riwayat transaksi."
                 icon={<Wallet className="size-5" />}
                 action={
                   <Button size="sm" variant="secondary" icon={<Plus className="size-3.5" aria-hidden />} onClick={() => setAccountOpen(true)}>
@@ -250,9 +252,9 @@ export function ProfileView() {
                             {formatIDR(account.balance)}
                           </span>
                         </div>
-                        <div className="mt-1 flex items-center justify-between gap-2">
-                          <p className="min-w-0 truncate text-xs capitalize text-muted">
-                            {account.type} · dibuat {formatDayMonthYear(account.createdAt)}
+                        <div className="mt-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+                          <p className="min-w-0 truncate text-xs text-muted">
+                            {accountTypeLabel(account.type)} · dibuat {formatDayMonthYear(account.createdAt)}
                           </p>
                           <div className="flex shrink-0 items-center gap-1">
                             {!account.isDefault ? (
@@ -260,6 +262,16 @@ export function ProfileView() {
                                 Jadikan utama
                               </Button>
                             ) : null}
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="min-w-11"
+                              aria-label={`Ubah ${account.name}`}
+                              icon={<Pencil className="size-3.5" aria-hidden />}
+                              onClick={() => setEditingAccount(account)}
+                            >
+                              <span className="hidden sm:inline">Ubah</span>
+                            </Button>
                             <Button
                               size="sm"
                               variant="ghost"
@@ -337,6 +349,16 @@ export function ProfileView() {
           state.reload();
         }}
       />
+      <EditAccountSheet
+        open={editingAccount !== null}
+        account={editingAccount}
+        onClose={() => setEditingAccount(null)}
+        onSaved={(updated) => {
+          setEditingAccount(null);
+          setNotice(`Akun "${updated.name}" berhasil diperbarui.`);
+          state.reload();
+        }}
+      />
       <AddCategorySheet
         open={categoryOpen}
         onClose={() => setCategoryOpen(false)}
@@ -375,7 +397,7 @@ export function ProfileView() {
         itemName={confirmTarget?.item.name}
         itemMeta={
           confirmTarget?.kind === "account"
-            ? `Saldo ${formatIDR(confirmTarget.item.balance)} · ${confirmTarget.item.type}`
+            ? `Saldo ${formatIDR(confirmTarget.item.balance)} · ${accountTypeLabel(confirmTarget.item.type)}`
             : confirmTarget?.kind === "category"
               ? confirmTarget.item.kind === "income"
                 ? "Kategori pemasukan"

@@ -355,7 +355,7 @@ export interface paths {
         };
         options?: never;
         head?: never;
-        /** Ubah nama atau jenis akun (saldo tidak bisa diubah) */
+        /** Ubah nama, jenis, atau saldo awal akun */
         patch: {
             parameters: {
                 query?: never;
@@ -385,6 +385,7 @@ export interface paths {
                 };
                 401: components["responses"]["Unauthorized"];
                 404: components["responses"]["NotFound"];
+                409: components["responses"]["Conflict"];
                 422: components["responses"]["ValidationError"];
             };
         };
@@ -2518,6 +2519,8 @@ export interface components {
             name?: string;
             /** @enum {string} */
             type?: "cash" | "bank" | "ewallet" | "other";
+            /** Format: int64 */
+            openingBalance?: number;
         };
         /** @enum {string} */
         CategoryKind: "income" | "expense";

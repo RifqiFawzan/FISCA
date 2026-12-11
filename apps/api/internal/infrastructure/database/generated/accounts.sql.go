@@ -269,25 +269,28 @@ func (q *Queries) SetDefaultAccount(ctx context.Context, arg SetDefaultAccountPa
 
 const updateAccount = `-- name: UpdateAccount :one
 UPDATE accounts
-SET name = COALESCE($1, name),
-    type = COALESCE($2, type)
-WHERE id = $3
-  AND user_id = $4
+SET name            = COALESCE($1, name),
+    type            = COALESCE($2, type),
+    opening_balance = COALESCE($3, opening_balance)
+WHERE id = $4
+  AND user_id = $5
   AND archived_at IS NULL
 RETURNING id, user_id, name, type, opening_balance, is_default, archived_at, created_at, updated_at
 `
 
 type UpdateAccountParams struct {
-	Name   *string     `json:"name"`
-	Type   *string     `json:"type"`
-	ID     pgtype.UUID `json:"id"`
-	UserID pgtype.UUID `json:"user_id"`
+	Name           *string     `json:"name"`
+	Type           *string     `json:"type"`
+	OpeningBalance *int64      `json:"opening_balance"`
+	ID             pgtype.UUID `json:"id"`
+	UserID         pgtype.UUID `json:"user_id"`
 }
 
 func (q *Queries) UpdateAccount(ctx context.Context, arg UpdateAccountParams) (Account, error) {
 	row := q.db.QueryRow(ctx, updateAccount,
 		arg.Name,
 		arg.Type,
+		arg.OpeningBalance,
 		arg.ID,
 		arg.UserID,
 	)

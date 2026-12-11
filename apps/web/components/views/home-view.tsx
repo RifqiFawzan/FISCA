@@ -6,6 +6,7 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   MessagesSquare,
+  Pencil,
   Plus,
   ReceiptText,
   TrendingDown,
@@ -14,7 +15,7 @@ import {
 } from "lucide-react";
 
 import { api, useHasToken } from "@/lib/api";
-import type { CategorySpend, CreateTransactionPayload, Warning } from "@/lib/api";
+import type { Account, CategorySpend, CreateTransactionPayload, Warning } from "@/lib/api";
 import { useAction, useApi } from "@/lib/use-api";
 import { useIsDesktop } from "@/lib/use-desktop";
 import { formatCompact, formatIDR, formatSignedIDR } from "@/lib/format";
@@ -29,21 +30,16 @@ import { Sheet } from "@/components/ui/sheet";
 import { EmptyState } from "@/components/ui/empty-state";
 import { BurnRateCard } from "@/components/finance/burn-rate-card";
 import { HomeAlertsPanel } from "@/components/finance/alerts-center-card";
+import { ACCOUNT_TYPE_LABELS, EditAccountSheet } from "@/components/finance/edit-account-sheet";
 import { FinancialHealthCompactCard } from "@/components/finance/financial-health-card";
 import { TransactionList } from "@/components/finance/transaction-row";
 import { TransactionTable } from "@/components/finance/transaction-table";
 import { TransactionForm } from "@/components/finance/transaction-form";
 
-const ACCOUNT_TYPE_LABELS: Record<string, string> = {
-  cash: "Tunai",
-  bank: "Bank",
-  ewallet: "E-Wallet",
-  other: "Lainnya",
-};
-
 export function HomeView() {
   const [period, setPeriod] = useState<string>("this_month");
   const [sheetOpen, setSheetOpen] = useState(false);
+  const [editingAccount, setEditingAccount] = useState<Account | null>(null);
   const [notice, setNotice] = useState<{ text: string; warnings: Warning[] } | null>(null);
   const isDesktop = useIsDesktop();
 
@@ -501,7 +497,7 @@ export function HomeView() {
                   title="Akun & dompet"
                   description={`${data.accounts.length} akun terdaftar`}
                   action={
-                    <Link href="/profile" className="inline-flex min-h-11 min-w-11 items-center text-xs font-semibold text-primary hover:underline">
+                    <Link href="/profile#akun-dompet" className="inline-flex min-h-11 min-w-11 items-center text-xs font-semibold text-primary hover:underline">
                       Kelola
                     </Link>
                   }
@@ -512,7 +508,7 @@ export function HomeView() {
                       {data.accounts.map((account) => (
                         <li
                           key={account.id}
-                          className="flex items-center justify-between gap-3 rounded-lg border border-line bg-surface-low px-3.5 py-3"
+                          className="flex items-center justify-between gap-2 rounded-lg border border-line bg-surface-low px-3.5 py-2.5"
                         >
                           <div className="flex min-w-0 items-center gap-3">
                             <span
@@ -539,9 +535,19 @@ export function HomeView() {
                               </p>
                             </div>
                           </div>
-                          <span className="financial shrink-0 text-sm font-bold">
-                            {formatIDR(account.balance)}
-                          </span>
+                          <div className="flex shrink-0 items-center gap-1">
+                            <span className="financial text-sm font-bold">
+                              {formatIDR(account.balance)}
+                            </span>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="min-w-11 px-2 text-muted hover:text-foreground"
+                              aria-label={`Ubah ${account.name}`}
+                              icon={<Pencil className="size-3.5" aria-hidden />}
+                              onClick={() => setEditingAccount(account)}
+                            />
+                          </div>
                         </li>
                       ))}
                     </ul>
@@ -614,6 +620,22 @@ export function HomeView() {
           />
         )}
       </Sheet>
+
+      <EditAccountSheet
+        open={editingAccount !== null}
+        account={editingAccount}
+        onClose={() => setEditingAccount(null)}
+        onSaved={(updated) => {
+          setEditingAccount(null);
+          setNotice({
+            text: `Akun "${updated.name}" berhasil diperbarui.`,
+            warnings: [],
+          });
+          dashboard.reload();
+          health.reload();
+          alerts.reload();
+        }}
+      />
     </div>
   );
 }

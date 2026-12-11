@@ -2,12 +2,18 @@ package service
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
-	"github.com/fisca-app/fisca/apps/api/internal/infrastructure/database/generated"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/fisca-app/fisca/apps/api/internal/infrastructure/database/generated"
 )
+
+const maxOpeningBalance int64 = 1_000_000_000_000
 
 // CreateAccountInput is the POST /accounts body.
 type CreateAccountInput struct {
@@ -51,6 +57,9 @@ func (s *Service) CreateAccount(ctx context.Context, q *generated.Queries, userI
 	if _, ok := accountTypes[in.Type]; !ok {
 		return AccountDTO{}, Invalid("type", "Tipe akun harus cash, bank, ewallet, atau other")
 	}
+	if in.OpeningBalance < -maxOpeningBalance || in.OpeningBalance > maxOpeningBalance {
+		return AccountDTO{}, Invalid("openingBalance", "Saldo awal di luar batas yang diperbolehkan")
+	}
 
 	count, err := q.CountActiveAccounts(ctx, pgUUIDValue(userID))
 	if err != nil {
@@ -78,47 +87,71 @@ func (s *Service) CreateAccount(ctx context.Context, q *generated.Queries, userI
 
 // UpdateAccountInput is the PATCH /accounts/{id} body.
 type UpdateAccountInput struct {
-	Name *string `json:"name"`
-	Type *string `json:"type"`
+	Name           *string `json:"name"`
+	Type           *string `json:"type"`
+	OpeningBalance *int64  `json:"openingBalance"`
 }
 
-// UpdateAccount renames or retypes an account. Balances are never editable.
-func (s *Service) UpdateAccount(ctx context.Context, q *generated.Queries, userID uuid.UUID, accountID string, in UpdateAccountInput) (AccountDTO, error) {
+// UpdateAccount renames, retypes, or adjusts the opening balance of an account.
+// Current balance remains ledger-derived (opening_balance + active transactions).
+func (s *Service) UpdateAccount(ctx context.Context, q *generated.Queries, userID uuid.UUID, accountID string, in UpdateAccountInput, wc WriteContext) (AccountDTO, error) {
 	id, err := parseUUID(accountID)
 	if err != nil {
 		return AccountDTO{}, err
 	}
-	name := optionalString(in.Name)
-	if name != nil && strings.TrimSpace(*name) == "" {
-		return AccountDTO{}, Invalid("name", "Nama akun wajib diisi")
+	var name *string
+	if in.Name != nil {
+		trimmed := strings.TrimSpace(*in.Name)
+		if trimmed == "" {
+			return AccountDTO{}, Invalid("name", "Nama akun wajib diisi")
+		}
+		if len([]rune(trimmed)) > 100 {
+			return AccountDTO{}, Invalid("name", "Nama akun maksimal 100 karakter")
+		}
+		name = &trimmed
 	}
+	var accType *string
 	if in.Type != nil {
-		if _, ok := accountTypes[*in.Type]; !ok {
+		trimmed := strings.TrimSpace(*in.Type)
+		if _, ok := accountTypes[trimmed]; !ok {
 			return AccountDTO{}, Invalid("type", "Tipe akun harus cash, bank, ewallet, atau other")
 		}
+		accType = &trimmed
+	}
+	if in.OpeningBalance != nil && (*in.OpeningBalance < -maxOpeningBalance || *in.OpeningBalance > maxOpeningBalance) {
+		return AccountDTO{}, Invalid("openingBalance", "Saldo awal di luar batas yang diperbolehkan")
 	}
 
-	account, err := q.UpdateAccount(ctx, generated.UpdateAccountParams{
-		Name:   name,
-		Type:   in.Type,
+	before, err := q.GetAccountForUser(ctx, generated.GetAccountForUserParams{
 		ID:     pgUUIDValue(id),
 		UserID: pgUUIDValue(userID),
 	})
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && before.ArchivedAt.Valid) {
+		return AccountDTO{}, NotFound("Akun")
+	}
 	if err != nil {
 		return AccountDTO{}, mapDBError(err)
 	}
 
-	balance := account.OpeningBalance
-	rows, err := q.ListAccountBalances(ctx, pgUUIDValue(userID))
-	if err == nil {
-		for _, r := range rows {
-			if uuidString(r.ID) == uuidString(account.ID) {
-				balance = r.Balance
-				break
-			}
-		}
+	after, err := q.UpdateAccount(ctx, generated.UpdateAccountParams{
+		Name:           name,
+		Type:           accType,
+		OpeningBalance: in.OpeningBalance,
+		ID:             pgUUIDValue(id),
+		UserID:         pgUUIDValue(userID),
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return AccountDTO{}, NotFound("Akun")
 	}
-	return accountDTO(account, balance), nil
+	if err != nil {
+		return AccountDTO{}, mapDBError(err)
+	}
+
+	if err := s.audit(ctx, q, userID, wc, "account", after.ID, "update", before, after); err != nil {
+		return AccountDTO{}, err
+	}
+
+	return accountDTO(after, s.accountBalance(ctx, q, userID, after.ID, after.OpeningBalance)), nil
 }
 
 // ArchiveAccount soft-deletes an account. Archiving the default promotes the
@@ -172,5 +205,19 @@ func (s *Service) SetDefaultAccount(ctx context.Context, q *generated.Queries, u
 		return AccountDTO{}, mapDBError(err)
 	}
 	account.IsDefault = true
-	return accountDTO(account, account.OpeningBalance), nil
+	return accountDTO(account, s.accountBalance(ctx, q, userID, account.ID, account.OpeningBalance)), nil
+}
+
+func (s *Service) accountBalance(ctx context.Context, q *generated.Queries, userID uuid.UUID, accountID pgtype.UUID, fallback int64) int64 {
+	rows, err := q.ListAccountBalances(ctx, pgUUIDValue(userID))
+	if err != nil {
+		return fallback
+	}
+	target := uuidString(accountID)
+	for _, r := range rows {
+		if uuidString(r.ID) == target {
+			return r.Balance
+		}
+	}
+	return fallback
 }

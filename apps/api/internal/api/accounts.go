@@ -104,16 +104,24 @@ func (h *Handler) updateAccount(c *gin.Context) {
 	if !h.bind(c, &in) {
 		return
 	}
-	q, ok := h.ensureUser(c, userID)
-	if !ok {
+	if _, ok := h.ensureUser(c, userID); !ok {
 		return
 	}
-	account, err := h.Svc.UpdateAccount(c.Request.Context(), q, userID, c.Param("id"), in)
+	ctx := c.Request.Context()
+	var updated service.AccountDTO
+	err := h.Svc.WithTx(ctx, func(tx *generated.Queries) error {
+		account, err := h.Svc.UpdateAccount(ctx, tx, userID, c.Param("id"), in, h.writeContext(c))
+		if err != nil {
+			return err
+		}
+		updated = account
+		return nil
+	})
 	if err != nil {
 		h.fail(c, err)
 		return
 	}
-	httpx.OK(c, account)
+	httpx.OK(c, updated)
 }
 
 func (h *Handler) setDefaultAccount(c *gin.Context) {
@@ -121,16 +129,24 @@ func (h *Handler) setDefaultAccount(c *gin.Context) {
 	if !ok {
 		return
 	}
-	q, ok := h.ensureUser(c, userID)
-	if !ok {
+	if _, ok := h.ensureUser(c, userID); !ok {
 		return
 	}
-	account, err := h.Svc.SetDefaultAccount(c.Request.Context(), q, userID, c.Param("id"))
+	ctx := c.Request.Context()
+	var updated service.AccountDTO
+	err := h.Svc.WithTx(ctx, func(tx *generated.Queries) error {
+		account, err := h.Svc.SetDefaultAccount(ctx, tx, userID, c.Param("id"))
+		if err != nil {
+			return err
+		}
+		updated = account
+		return nil
+	})
 	if err != nil {
 		h.fail(c, err)
 		return
 	}
-	httpx.OK(c, account)
+	httpx.OK(c, updated)
 }
 
 func (h *Handler) archiveAccount(c *gin.Context) {

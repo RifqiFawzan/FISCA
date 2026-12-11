@@ -388,7 +388,7 @@ func TestContractMatchesLiveAPI(t *testing.T) {
 		map[string]any{"name": "Contract Bank", "type": "bank", "openingBalance": 100000}, "", http.StatusCreated)
 	bankID := dataID(t, bank)
 	call(http.MethodPatch, "/api/v1/accounts/{id}", "/api/v1/accounts/"+bankID,
-		map[string]any{"name": "Contract Bank Utama"}, "", http.StatusOK)
+		map[string]any{"name": "Contract Bank Utama", "type": "bank", "openingBalance": 150000}, "", http.StatusOK)
 	call(http.MethodPost, "/api/v1/accounts/{id}/default", "/api/v1/accounts/"+bankID+"/default", nil, "", http.StatusOK)
 
 	archive := call(http.MethodPost, "/api/v1/accounts", "/api/v1/accounts",

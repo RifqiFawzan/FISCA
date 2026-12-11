@@ -291,8 +291,10 @@ export const api = {
     list: () => request<Account[]>("/accounts"),
     create: (body: { name: string; type: string; openingBalance?: number; isDefault?: boolean }) =>
       request<Account>("/accounts", { method: "POST", body }),
-    update: (id: string, body: { name?: string; type?: string }) =>
-      request<Account>(`/accounts/${id}`, { method: "PATCH", body }),
+    update: (
+      id: string,
+      body: { name?: string; type?: string; openingBalance?: number },
+    ) => request<Account>(`/accounts/${id}`, { method: "PATCH", body }),
     setDefault: (id: string) =>
       request<Account>(`/accounts/${id}/default`, { method: "POST" }),
     archive: (id: string) =>

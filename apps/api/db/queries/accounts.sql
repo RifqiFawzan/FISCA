@@ -32,8 +32,9 @@ WHERE user_id = $1
 
 -- name: UpdateAccount :one
 UPDATE accounts
-SET name = COALESCE(sqlc.narg('name'), name),
-    type = COALESCE(sqlc.narg('type'), type)
+SET name            = COALESCE(sqlc.narg('name'), name),
+    type            = COALESCE(sqlc.narg('type'), type),
+    opening_balance = COALESCE(sqlc.narg('opening_balance'), opening_balance)
 WHERE id = sqlc.arg('id')
   AND user_id = sqlc.arg('user_id')
   AND archived_at IS NULL

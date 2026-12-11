@@ -199,7 +199,7 @@ paths:
       - $ref: '#/components/parameters/PathId'
     patch:
       tags: [accounts]
-      summary: Ubah nama atau jenis akun (saldo tidak bisa diubah)
+      summary: Ubah nama, jenis, atau saldo awal akun
       requestBody:
         required: true
         content:
@@ -219,6 +219,7 @@ paths:
                 additionalProperties: false
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
         '422': {$ref: '#/components/responses/ValidationError'}
     delete:
       tags: [accounts]
@@ -1622,6 +1623,7 @@ components:
       properties:
         name: {type: string}
         type: {type: string, enum: [cash, bank, ewallet, other]}
+        openingBalance: {type: integer, format: int64}
       additionalProperties: false
 
     CategoryKind:
