@@ -238,10 +238,21 @@ type chatResponse struct {
 	Error *chatError `json:"error"`
 }
 
+func isGeminiThinkingModel(model string) bool {
+	m := strings.ToLower(strings.TrimSpace(model))
+	return m == "gemini-flash-latest" ||
+		m == "gemini-pro-latest" ||
+		strings.HasPrefix(m, "gemini-2.5-") ||
+		strings.HasPrefix(m, "gemini-3")
+}
+
 func modelCompletionParams(model string, defaultTemp float64) (temperature *float64, reasoningEffort string, maxCompletionTokens int) {
 	switch {
 	case model == "gpt-6.2-sol":
 		return nil, "low", 2048
+	case isGeminiThinkingModel(model):
+		t := defaultTemp
+		return &t, "low", 0
 	case !strings.HasPrefix(model, "gpt-6.2-"):
 		t := defaultTemp
 		return &t, "", 0
@@ -486,17 +497,42 @@ func (c *Client) doChatCompletion(ctx context.Context, body any) ([]byte, error)
 	}
 
 	if resp.StatusCode >= 300 {
-		var parsed struct {
-			Error *chatError `json:"error"`
-		}
-		_ = json.Unmarshal(data, &parsed)
-		message := "ai provider error"
-		if parsed.Error != nil && parsed.Error.Message != "" {
-			message = parsed.Error.Message
-		}
-		return nil, fmt.Errorf("ai provider %d: %s", resp.StatusCode, message)
+		return nil, fmt.Errorf("ai provider %d: %s", resp.StatusCode, extractProviderErrorMessage(data))
 	}
 	return data, nil
+}
+
+func extractProviderErrorMessage(data []byte) string {
+	var single struct {
+		Error *chatError `json:"error"`
+	}
+	if err := json.Unmarshal(data, &single); err == nil && single.Error != nil {
+		if msg := strings.TrimSpace(single.Error.Message); msg != "" {
+			return msg
+		}
+	}
+
+	var many []struct {
+		Error *chatError `json:"error"`
+	}
+	if err := json.Unmarshal(data, &many); err == nil {
+		for _, item := range many {
+			if item.Error != nil {
+				if msg := strings.TrimSpace(item.Error.Message); msg != "" {
+					return msg
+				}
+			}
+		}
+	}
+
+	collapsed := strings.Join(strings.Fields(string(data)), " ")
+	if collapsed == "" {
+		return "ai provider error"
+	}
+	if runes := []rune(collapsed); len(runes) > 240 {
+		return string(runes[:240]) + " ..."
+	}
+	return collapsed
 }
 
 // Transcribe sends audio to the transcription endpoint and returns the text.

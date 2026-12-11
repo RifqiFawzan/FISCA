@@ -167,7 +167,7 @@ func (s *Service) HandleMessage(ctx context.Context, q *generated.Queries, userI
 			intent = ai.Intent{Kind: "weekly_spending_advice"}
 			trace = []string{"intent", "weekly_spending_advice"}
 		case s.AI != nil && s.AI.Available():
-			outcome, matched, toolErr := s.tryHandleDataQuestionWithTools(ctx, readQ, userID, convID, text, wc)
+			outcome, matched, toolErr := s.tryHandleDataQuestionWithTools(ctx, readQ, userID, convID, text, in.Source, wc)
 			if matched {
 				if toolErr == nil {
 					toolHandled = true

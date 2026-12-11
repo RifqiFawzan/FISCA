@@ -1,6 +1,7 @@
 package ai
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,9 +30,10 @@ type ToolCallFunction struct {
 
 // ToolCall is a single function invocation requested by the assistant.
 type ToolCall struct {
-	ID       string           `json:"id"`
-	Type     string           `json:"type"`
-	Function ToolCallFunction `json:"function"`
+	ID           string           `json:"id"`
+	Type         string           `json:"type"`
+	Function     ToolCallFunction `json:"function"`
+	ExtraContent json.RawMessage  `json:"extra_content,omitempty"`
 }
 
 // ToolMessage is a message in a tool-calling conversation (system, user,
@@ -126,6 +128,12 @@ func (c *Client) ChatWithTools(ctx context.Context, req ToolChatRequest) (ToolCh
 		}
 		if strings.TrimSpace(calls[i].Type) == "" {
 			calls[i].Type = "function"
+		}
+		trimmedExtra := bytes.TrimSpace(calls[i].ExtraContent)
+		if len(trimmedExtra) == 0 || bytes.Equal(trimmedExtra, []byte("null")) {
+			calls[i].ExtraContent = nil
+		} else {
+			calls[i].ExtraContent = append(json.RawMessage(nil), trimmedExtra...)
 		}
 	}
 

@@ -19,6 +19,11 @@ func TestExtractIntentSendsModelParameters(t *testing.T) {
 			model:      "gpt-6.2-sol",
 			wantParams: map[string]any{"reasoning_effort": "low", "max_completion_tokens": float64(2048)},
 		},
+		{
+			model:      "gemini-flash-latest",
+			wantParams: map[string]any{"temperature": 0.1, "reasoning_effort": "low"},
+		},
+		{model: "gemini-2.0-flash", wantParams: map[string]any{"temperature": 0.1}},
 		{model: "gpt-6.2-astra"},
 		{model: "gpt-4o-mini", wantParams: map[string]any{"temperature": 0.1}},
 	} {
@@ -232,4 +237,146 @@ func TestChatWithToolsGPT62SolParams(t *testing.T) {
 	if len(resp.ToolCalls) != 1 || resp.ToolCalls[0].ID != "call_1" || resp.ToolCalls[0].Type != "function" {
 		t.Errorf("normalized tool call = %+v, want id=call_1 type=function", resp.ToolCalls)
 	}
+}
+
+func TestChatWithToolsPreservesExtraContentAndParsesArrayErrors(t *testing.T) {
+	t.Run("round-trip extra_content", func(t *testing.T) {
+		var step2Payload map[string]any
+		callCount := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			callCount++
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode request %d: %v", callCount, err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if callCount == 1 {
+				_, _ = w.Write([]byte(`{
+					"choices":[{
+						"message":{
+							"role":"assistant",
+							"content":"",
+							"tool_calls":[
+								{
+									"id":"tc_sig",
+									"type":"function",
+									"extra_content":{"google":{"thought_signature":"sig-123"}},
+									"function":{"name":"list_transactions","arguments":"{\"query\":\"fossil\"}"}
+								},
+								{
+									"id":"tc_null",
+									"type":"function",
+									"extra_content":null,
+									"function":{"name":"list_transactions","arguments":"{\"query\":\"kopi\"}"}
+								}
+							]
+						}
+					}]
+				}`))
+				return
+			}
+			step2Payload = body
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"","tool_calls":[{"id":"tc_done","type":"function","function":{"name":"finish","arguments":"{\"resultIds\":[],\"note\":\"ok\"}"}}]}}]}`))
+		}))
+		defer server.Close()
+
+		client := New("test-key", server.URL, "", "gemini-flash-latest", "", "", 0)
+		tools := []ToolDefinition{{
+			Type:     "function",
+			Function: ToolFunctionDef{Name: "list_transactions", Parameters: map[string]any{"type": "object"}},
+		}}
+
+		resp1, err := client.ChatWithTools(context.Background(), ToolChatRequest{
+			Messages: []ToolMessage{{Role: "user", Content: "cek fossil"}},
+			Tools:    tools,
+		})
+		if err != nil {
+			t.Fatalf("step 1 ChatWithTools() error = %v", err)
+		}
+		if len(resp1.ToolCalls) != 2 {
+			t.Fatalf("step 1 ToolCalls len = %d, want 2", len(resp1.ToolCalls))
+		}
+		if got := string(resp1.ToolCalls[0].ExtraContent); !strings.Contains(got, `"thought_signature":"sig-123"`) {
+			t.Fatalf("step 1 ExtraContent = %q, want sig-123", got)
+		}
+		if resp1.ToolCalls[1].ExtraContent != nil {
+			t.Fatalf("step 1 null ExtraContent = %q, want nil", string(resp1.ToolCalls[1].ExtraContent))
+		}
+
+		_, err = client.ChatWithTools(context.Background(), ToolChatRequest{
+			Messages: []ToolMessage{
+				{Role: "user", Content: "cek fossil"},
+				resp1.Message,
+				{Role: "tool", ToolCallID: "tc_sig", Content: `{"ok":true}`},
+				{Role: "tool", ToolCallID: "tc_null", Content: `{"ok":true}`},
+			},
+			Tools: tools,
+		})
+		if err != nil {
+			t.Fatalf("step 2 ChatWithTools() error = %v", err)
+		}
+
+		msgs, ok := step2Payload["messages"].([]any)
+		if !ok || len(msgs) < 2 {
+			t.Fatalf("step 2 messages = %#v", step2Payload["messages"])
+		}
+		assistantMsg, ok := msgs[1].(map[string]any)
+		if !ok {
+			t.Fatalf("step 2 assistantMsg = %#v", msgs[1])
+		}
+		rawCalls, ok := assistantMsg["tool_calls"].([]any)
+		if !ok || len(rawCalls) != 2 {
+			t.Fatalf("step 2 tool_calls = %#v", assistantMsg["tool_calls"])
+		}
+		tc0 := rawCalls[0].(map[string]any)
+		extra, ok := tc0["extra_content"].(map[string]any)
+		if !ok {
+			t.Fatalf("step 2 tc0 missing extra_content: %#v", tc0)
+		}
+		googleExtra, _ := extra["google"].(map[string]any)
+		if googleExtra["thought_signature"] != "sig-123" {
+			t.Errorf("step 2 thought_signature = %v, want sig-123", googleExtra["thought_signature"])
+		}
+		tc1 := rawCalls[1].(map[string]any)
+		if _, present := tc1["extra_content"]; present {
+			t.Errorf("step 2 tc1 should omit null extra_content, got %#v", tc1["extra_content"])
+		}
+	})
+
+	t.Run("gemini array error and plain fallback", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			body string
+			want string
+		}{
+			{
+				name: "gemini array error",
+				body: `[{"error":{"code":400,"message":"Function call is missing a thought_signature","status":"INVALID_ARGUMENT"}}]`,
+				want: "ai provider 400: Function call is missing a thought_signature",
+			},
+			{
+				name: "raw text fallback",
+				body: "bad gateway\nupstream timeout",
+				want: "ai provider 400: bad gateway upstream timeout",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = w.Write([]byte(tc.body))
+				}))
+				defer server.Close()
+
+				client := New("test-key", server.URL, "", "gemini-flash-latest", "", "", 0)
+				_, err := client.ChatWithTools(context.Background(), ToolChatRequest{
+					Messages: []ToolMessage{{Role: "user", Content: "hi"}},
+					Tools:    []ToolDefinition{{Type: "function", Function: ToolFunctionDef{Name: "finish", Parameters: map[string]any{"type": "object"}}}},
+				})
+				if err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("err = %v, want substring %q", err, tc.want)
+				}
+			})
+		}
+	})
 }

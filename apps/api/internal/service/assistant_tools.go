@@ -37,6 +37,7 @@ var (
 	clauseSplitRe     = regexp.MustCompile(`[.,;!?\n]+|\btapi\b`)
 	deleteVerbRe      = regexp.MustCompile(`^(?:(?:di)?hapus(?:kan)?|buang|hilangkan|batalkan|void)$`)
 	updateVerbRe      = regexp.MustCompile(`^(?:(?:di)?ubah|(?:di)?rubah|(?:di)?ganti|edit|koreksi|perbaiki|seharusnya|harusnya)$`)
+	createVerbRe      = regexp.MustCompile(`^(?:catat|beli|bayar|jajan|makan|minum|terima|gaji|tambah|tambahkan|abis|habis|keluar|transfer|nabung|pindah|isi|topup)$`)
 )
 
 type persistedToolTurn struct {
@@ -56,8 +57,10 @@ type toolCaller interface {
 
 type assistantToolStore interface {
 	ListCategories(ctx context.Context) ([]CategoryDTO, error)
+	ListAccounts(ctx context.Context) ([]AccountDTO, error)
 	ExpenseSummary(ctx context.Context, r period.Range, dr period.DateRange, category *CategoryDTO) (toolExpenseSummary, error)
 	ListTransactions(ctx context.Context, r *period.Range, dr *period.DateRange, category *CategoryDTO, query string, limit int) ([]TransactionDTO, error)
+	CreateTransaction(ctx context.Context, in CreateTransactionInput, requestID string) (TransactionDTO, []Warning, bool, error)
 	DeleteTransaction(ctx context.Context, targetID, reason, requestID string) (TransactionDTO, bool, error)
 	UpdateTransaction(ctx context.Context, targetID string, in UpdateTransactionInput, requestID string) (TransactionDTO, bool, error)
 }
@@ -70,6 +73,10 @@ type serviceToolStore struct {
 
 func (st serviceToolStore) ListCategories(ctx context.Context) ([]CategoryDTO, error) {
 	return st.s.ListCategories(ctx, st.q, st.userID, "")
+}
+
+func (st serviceToolStore) ListAccounts(ctx context.Context) ([]AccountDTO, error) {
+	return st.s.ListAccounts(ctx, st.q, st.userID)
 }
 
 func (st serviceToolStore) ExpenseSummary(ctx context.Context, r period.Range, _ period.DateRange, category *CategoryDTO) (toolExpenseSummary, error) {
@@ -136,6 +143,27 @@ func (st serviceToolStore) ListTransactions(ctx context.Context, _ *period.Range
 		return nil, err
 	}
 	return page.Items, nil
+}
+
+func (st serviceToolStore) CreateTransaction(ctx context.Context, in CreateTransactionInput, requestID string) (TransactionDTO, []Warning, bool, error) {
+	var warnings []Warning
+	tx, skipped, err := st.runIdempotentTxWrite(ctx, "assistant_tool:create", requestID, func(txQ *generated.Queries) (TransactionDTO, error) {
+		learnedWarning := st.s.applyLearnedCategorySuggestion(ctx, txQ, st.userID, &in)
+		created, txWarnings, err := st.s.CreateTransaction(ctx, txQ, st.userID, in, WriteContext{
+			Actor:     "ai",
+			RequestID: requestID,
+		})
+		if err != nil {
+			return TransactionDTO{}, err
+		}
+		if learnedWarning != nil {
+			warnings = append([]Warning{*learnedWarning}, txWarnings...)
+		} else {
+			warnings = txWarnings
+		}
+		return created, nil
+	})
+	return tx, warnings, skipped, err
 }
 
 func (st serviceToolStore) DeleteTransaction(ctx context.Context, targetID, reason, requestID string) (TransactionDTO, bool, error) {
@@ -249,17 +277,25 @@ type toolWriteResult struct {
 	Skipped bool
 }
 
+type toolCreateResult struct {
+	Transaction TransactionDTO
+	Warnings    []Warning
+	Skipped     bool
+}
+
 type toolResultEntry struct {
 	ID           string
-	Kind         string // "expense_summary" | "transaction_list" | "transaction_deleted" | "transaction_updated"
+	Kind         string // "expense_summary" | "transaction_list" | "transaction_created" | "transaction_deleted" | "transaction_updated"
 	Summary      *toolExpenseSummary
 	Transactions *toolTransactionList
+	Created      *toolCreateResult
 	Write        *toolWriteResult
 }
 
 type toolTurnContext struct {
 	UserID           uuid.UUID
 	MessageID        string
+	Source           string
 	Today            string
 	Timezone         string
 	Now              time.Time
@@ -276,6 +312,8 @@ type toolTurnContext struct {
 	nextID           int
 	categories       []CategoryDTO
 	categoriesLoaded bool
+	accounts         []AccountDTO
+	accountsLoaded   bool
 }
 
 func newToolTurnContext(userID uuid.UUID, now time.Time, loc *time.Location, requestText string, categories []CategoryDTO) *toolTurnContext {
@@ -285,6 +323,7 @@ func newToolTurnContext(userID uuid.UUID, now time.Time, loc *time.Location, req
 	ctx := &toolTurnContext{
 		UserID:         userID,
 		MessageID:      uuid.NewString(),
+		Source:         "chat",
 		Today:          period.TodayIn(now, loc),
 		Timezone:       loc.String(),
 		Now:            now,
@@ -323,6 +362,26 @@ func (t *toolTurnContext) loadCategories(ctx context.Context, store assistantToo
 	return cats, nil
 }
 
+func (t *toolTurnContext) loadAccounts(ctx context.Context, store assistantToolStore) ([]AccountDTO, error) {
+	if t.accountsLoaded {
+		return t.accounts, nil
+	}
+	accs, err := store.ListAccounts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	t.accounts = accs
+	t.accountsLoaded = true
+	return accs, nil
+}
+
+func (t *toolTurnContext) setAccounts(accounts []AccountDTO) {
+	if accounts != nil {
+		t.accounts = accounts
+		t.accountsLoaded = true
+	}
+}
+
 type toolLoopOutcome struct {
 	Reply    string
 	Card     Card
@@ -336,13 +395,14 @@ func (s *Service) tryHandleDataQuestionWithTools(
 	userID uuid.UUID,
 	conversationID pgtype.UUID,
 	text string,
+	source string,
 	wc WriteContext,
 ) (toolLoopOutcome, bool, error) {
 	if s.AI == nil || !s.AI.Available() {
 		return toolLoopOutcome{}, false, nil
 	}
-	writeReq := isWriteToolRequest(text)
-	if !writeReq {
+	writeOrCreate := isWriteToolRequest(text) || isCreateToolRequest(text)
+	if !writeOrCreate {
 		if isNonReadToolIntent(text) {
 			return toolLoopOutcome{}, false, nil
 		}
@@ -355,6 +415,7 @@ func (s *Service) tryHandleDataQuestionWithTools(
 	var (
 		loc        = period.Location("")
 		categories []CategoryDTO
+		accounts   []AccountDTO
 		convRows   []generated.AssistantMessage
 	)
 	_ = s.runParallel(ctx, readQ,
@@ -367,6 +428,14 @@ func (s *Service) tryHandleDataQuestionWithTools(
 			categories, err = s.ListCategories(gctx, readQ, userID, "")
 			if err != nil {
 				categories = nil
+			}
+			return nil
+		},
+		func(gctx context.Context) error {
+			var err error
+			accounts, err = s.ListAccounts(gctx, readQ, userID)
+			if err != nil {
+				accounts = nil
 			}
 			return nil
 		},
@@ -400,8 +469,12 @@ func (s *Service) tryHandleDataQuestionWithTools(
 	defer cancel()
 
 	tctx := newToolTurnContext(userID, now, loc, merged, categories)
+	tctx.setAccounts(accounts)
 	if msgID := strings.TrimSpace(wc.RequestID); msgID != "" {
 		tctx.MessageID = msgID
+	}
+	if source == "voice" {
+		tctx.Source = "voice"
 	}
 	tctx.CurrentText = text
 	tctx.FollowUp = isFollowUp
@@ -468,6 +541,52 @@ func readToolDefinitions() []ai.ToolDefinition {
 						},
 					},
 					"required": []string{},
+				},
+			},
+		},
+		{
+			Type: "function",
+			Function: ai.ToolFunctionDef{
+				Name:        "create_transaction",
+				Description: "Mencatat satu transaksi baru (expense, income, atau transfer) saat user melaporkan transaksi aktual.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"type": map[string]any{
+							"type":        "string",
+							"enum":        []string{"expense", "income", "transfer"},
+							"description": "Tipe transaksi: expense, income, atau transfer.",
+						},
+						"amount": map[string]any{
+							"type":        "integer",
+							"description": "Nominal rupiah bulat lebih dari 0.",
+						},
+						"description": map[string]any{
+							"type":        "string",
+							"description": "Objek atau deskripsi transaksi spesifik (bukan kata kerja kosong).",
+						},
+						"category": map[string]any{
+							"type":        "string",
+							"description": "Nama kategori pengguna opsional untuk expense/income.",
+						},
+						"account": map[string]any{
+							"type":        "string",
+							"description": "Nama akun opsional untuk expense/income.",
+						},
+						"fromAccount": map[string]any{
+							"type":        "string",
+							"description": "Nama akun asal untuk transfer.",
+						},
+						"toAccount": map[string]any{
+							"type":        "string",
+							"description": "Nama akun tujuan untuk transfer.",
+						},
+						"date": map[string]any{
+							"type":        "string",
+							"description": "Tanggal transaksi opsional format YYYY-MM-DD sesuai pesan user.",
+						},
+					},
+					"required": []string{"type", "amount", "description"},
 				},
 			},
 		},
@@ -550,7 +669,7 @@ func readToolDefinitions() []ai.ToolDefinition {
 	}
 }
 
-func readToolSystemPrompt(today, tz string, categories []CategoryDTO) string {
+func readToolSystemPrompt(today, tz string, categories []CategoryDTO, accounts []AccountDTO) string {
 	catNames := make([]string, 0, len(categories))
 	for _, c := range categories {
 		if name := strings.TrimSpace(c.Name); name != "" {
@@ -561,28 +680,42 @@ func readToolSystemPrompt(today, tz string, categories []CategoryDTO) string {
 	if len(catNames) > 0 {
 		catLine = strings.Join(catNames, ", ")
 	}
+	accNames := make([]string, 0, len(accounts))
+	for _, a := range accounts {
+		if name := strings.TrimSpace(a.Name); name != "" {
+			accNames = append(accNames, name)
+		}
+	}
+	accLine := "-"
+	if len(accNames) > 0 {
+		accLine = strings.Join(accNames, ", ")
+	}
 	return fmt.Sprintf(`Kamu asisten keuangan Fisca. Hari ini: %s (%s).
 
 Aturan:
 - Untuk pertanyaan tentang data, SELALU panggil tool baca dulu.
 - Gunakan rentang tanggal persis seperti yang diminta user. Jika tool menolak rentang, panggil ulang segera dengan rentang dari alasan penolakan.
+- Gunakan create_transaction HANYA bila user melaporkan atau memerintahkan pencatatan transaksi aktual (bukan pertanyaan, pengandaian, atau larangan).
+- Bila deskripsi terlalu umum (mis. hanya "bayar 50rb") atau nominal belum jelas, JANGAN panggil create_transaction; tanyakan lewat finish.askUser.
+- Untuk kalimat berisi beberapa transaksi, panggil create_transaction satu kali per transaksi lalu masukkan semua resultId ke finish.resultIds.
 - Untuk menghapus atau mengubah transaksi, SELALU panggil list_transactions dulu pada giliran ini untuk mendapatkan id transaksi nyata.
 - Jika lebih dari satu kandidat transaksi cocok dan tidak jelas mana yang dimaksud, JANGAN hapus atau ubah; tanyakan pilihan pastinya lewat finish.askUser.
 - Jika user meminta mengganti nominal atau deskripsi transaksi yang sudah ada (termasuk kalimat seperti "hapus X dan rubah menjadi Y"), gunakan update_transaction, bukan delete_transaction.
-- Jika user melarang atau membatalkan aksi tulis ("jangan hapus", "batal"), JANGAN panggil delete_transaction atau update_transaction; jelaskan di finish.note bahwa tidak ada data yang diubah.
+- Jika user melarang atau membatalkan aksi tulis ("jangan catat", "jangan hapus", "batal"), JANGAN panggil tool tulis; jelaskan di finish.note bahwa tidak ada data yang diubah.
 - Jika tanggal atau kategori tidak jelas atau ambigu, isi finish.askUser dengan satu pertanyaan singkat.
 - Akhiri SELALU dengan finish. resultIds hanya dari hasil tool giliran ini.
 - Di finish.note jangan tulis angka, nominal, atau tanggal. Program yang menampilkannya.
 - Pertanyaan lanjutan mewarisi filter dari giliran sebelumnya kecuali user mengganti.
 
-Kategori pengguna: %s`, today, tz, catLine)
+Kategori pengguna: %s
+Akun pengguna: %s`, today, tz, catLine, accLine)
 }
 
-func buildToolLoopMessages(tctx *toolTurnContext, history []ai.ToolMessage, cats []CategoryDTO) []ai.ToolMessage {
+func buildToolLoopMessages(tctx *toolTurnContext, history []ai.ToolMessage, cats []CategoryDTO, accs []AccountDTO) []ai.ToolMessage {
 	messages := make([]ai.ToolMessage, 0, len(history)+2)
 	messages = append(messages, ai.ToolMessage{
 		Role:    "system",
-		Content: readToolSystemPrompt(tctx.Today, tctx.Timezone, cats),
+		Content: readToolSystemPrompt(tctx.Today, tctx.Timezone, cats, accs),
 	})
 	messages = append(messages, history...)
 	userContent := strings.TrimSpace(tctx.CurrentText)
@@ -634,7 +767,12 @@ func compactToolMessagesForHistory(msgs []ai.ToolMessage) []ai.ToolMessage {
 		}
 		if len(m.ToolCalls) > 0 {
 			copied.ToolCalls = make([]ai.ToolCall, len(m.ToolCalls))
-			copy(copied.ToolCalls, m.ToolCalls)
+			for i, tc := range m.ToolCalls {
+				if len(tc.ExtraContent) > 0 {
+					tc.ExtraContent = append(json.RawMessage(nil), tc.ExtraContent...)
+				}
+				copied.ToolCalls[i] = tc
+			}
 		}
 		if copied.Role == "tool" {
 			copied.Content = compactToolResultJSON(copied.Content)
@@ -839,6 +977,17 @@ type summaryToolArgs struct {
 	Category string `json:"category"`
 }
 
+type createTxToolArgs struct {
+	Type        string `json:"type"`
+	Amount      int64  `json:"amount"`
+	Description string `json:"description"`
+	Category    string `json:"category"`
+	Account     string `json:"account"`
+	FromAccount string `json:"fromAccount"`
+	ToAccount   string `json:"toAccount"`
+	Date        string `json:"date"`
+}
+
 type listTxToolArgs struct {
 	From     string `json:"from"`
 	To       string `json:"to"`
@@ -876,7 +1025,8 @@ func runReadToolLoop(
 		return toolLoopOutcome{}, ai.ErrUnavailable
 	}
 	cats, _ := tctx.loadCategories(ctx, store)
-	messages := buildToolLoopMessages(tctx, history, cats)
+	accs, _ := tctx.loadAccounts(ctx, store)
+	messages := buildToolLoopMessages(tctx, history, cats, accs)
 	turnStartIdx := len(messages)
 	tools := readToolDefinitions()
 	trace := []string{"tool_loop"}
@@ -942,6 +1092,17 @@ func runReadToolLoop(
 				} else {
 					trace = append(trace, "tool:list_transactions")
 				}
+				messages = append(messages, ai.ToolMessage{
+					Role:       "tool",
+					ToolCallID: tc.ID,
+					Content:    content,
+				})
+			case "create_transaction":
+				content, trTag, execErr := executeCreateTransaction(ctx, store, tctx, tc.Function.Arguments)
+				if execErr != nil {
+					return toolLoopOutcome{}, execErr
+				}
+				trace = append(trace, trTag)
 				messages = append(messages, ai.ToolMessage{
 					Role:       "tool",
 					ToolCallID: tc.ID,
@@ -1042,7 +1203,7 @@ func dateCheckSourceText(tctx *toolTurnContext) string {
 }
 
 func shouldRequireReadRetry(tctx *toolTurnContext, args finishToolArgs, guardRetries int) bool {
-	if guardRetries >= maxReadGuardRetries || tctx.ReadCalls > 0 {
+	if guardRetries >= maxReadGuardRetries || tctx.ReadCalls > 0 || len(tctx.ExecutedWrites) > 0 || len(tctx.Results) > 0 {
 		return false
 	}
 	if isNegatedWriteTurn(tctx) {
@@ -1052,6 +1213,9 @@ func shouldRequireReadRetry(tctx *toolTurnContext, args finishToolArgs, guardRet
 		return false
 	}
 	if strings.TrimSpace(args.AskUser) != "" {
+		if tctx.WriteIntent && !isWriteToolRequest(tctx.RequestText) {
+			return false
+		}
 		phrase := period.ParseDatePhrase(dateCheckSourceText(tctx), tctx.Now, tctx.Loc)
 		if phrase.Status != period.PhraseMatched {
 			return false
@@ -1067,6 +1231,10 @@ func isNegatedWriteTurn(tctx *toolTurnContext) bool {
 	}
 	if (negatedWriteCommand(tctx.CurrentText, updateVerbRe) || negatedWriteCommand(tctx.RequestText, updateVerbRe)) &&
 		!userAskedWrite(tctx, updateVerbRe) {
+		return true
+	}
+	if (negatedWriteCommand(tctx.CurrentText, createVerbRe) || negatedWriteCommand(tctx.RequestText, createVerbRe)) &&
+		!userAskedWrite(tctx, createVerbRe) {
 		return true
 	}
 	return false
@@ -1582,6 +1750,259 @@ func executeUpdateTransaction(
 	}), tag, nil
 }
 
+func findAccountByName(accounts []AccountDTO, raw string) (AccountDTO, bool) {
+	trimmed := strings.TrimSpace(raw)
+	for _, acc := range accounts {
+		if strings.EqualFold(strings.TrimSpace(acc.Name), trimmed) {
+			return acc, true
+		}
+	}
+	normTarget := normalizeCategoryName(trimmed)
+	for _, acc := range accounts {
+		if normTarget != "" && normalizeCategoryName(acc.Name) == normTarget {
+			return acc, true
+		}
+	}
+	return AccountDTO{}, false
+}
+
+func accountNamesList(accounts []AccountDTO) string {
+	names := make([]string, 0, len(accounts))
+	for _, acc := range accounts {
+		if n := strings.TrimSpace(acc.Name); n != "" {
+			names = append(names, n)
+		}
+	}
+	return strings.Join(names, ", ")
+}
+
+func executeCreateTransaction(
+	ctx context.Context,
+	store assistantToolStore,
+	tctx *toolTurnContext,
+	rawArgs string,
+) (string, string, error) {
+	var args createTxToolArgs
+	if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
+		return mustJSON(map[string]any{"done": false, "reason": "Argumen JSON tidak valid."}), "tool:create_transaction:blocked", nil
+	}
+
+	if isSpeculativeQuestion(strings.ToLower(tctx.CurrentText)) {
+		tctx.WriteBlocked = true
+		return mustJSON(map[string]any{
+			"done":   false,
+			"reason": "Pertanyaan atau pengandaian tidak boleh dicatat sebagai transaksi.",
+		}), "tool:create_transaction:blocked", nil
+	}
+	if negatedWriteCommand(tctx.CurrentText, createVerbRe) && !userAskedWrite(tctx, createVerbRe) {
+		tctx.WriteBlocked = true
+		return mustJSON(map[string]any{
+			"done":   false,
+			"reason": "User melarang atau membatalkan pencatatan transaksi.",
+		}), "tool:create_transaction:blocked", nil
+	}
+
+	if _, hasAmt := parseAmountFromText(tctx.RequestText); !hasAmt {
+		return mustJSON(map[string]any{
+			"done":   false,
+			"reason": "Nominal belum disebutkan user. Tanyakan nominalnya lewat finish.askUser.",
+		}), "tool:create_transaction:blocked", nil
+	}
+	if args.Amount <= 0 {
+		return mustJSON(map[string]any{
+			"done":   false,
+			"reason": "Nominal harus lebih dari 0.",
+		}), "tool:create_transaction:blocked", nil
+	}
+	if single, ok := singleAmountFromText(tctx.RequestText); ok && args.Amount != single {
+		return mustJSON(map[string]any{
+			"done":   false,
+			"reason": fmt.Sprintf("Nominal tidak cocok dengan teks user (Rp%s). Gunakan nominal sesuai teks user.", formatRupiahPlain(single)),
+		}), "tool:create_transaction:blocked", nil
+	}
+
+	txType := strings.ToLower(strings.TrimSpace(args.Type))
+	if txType == "" {
+		txType = "expense"
+	}
+	if txType != "expense" && txType != "income" && txType != "transfer" {
+		return mustJSON(map[string]any{
+			"done":   false,
+			"reason": "Tipe transaksi harus expense, income, atau transfer.",
+		}), "tool:create_transaction:blocked", nil
+	}
+
+	desc := strings.TrimSpace(args.Description)
+	if desc == "" || isGenericDescription(desc) {
+		return mustJSON(map[string]any{
+			"done":   false,
+			"reason": "Deskripsi terlalu umum. Tanyakan objek transaksi yang dimaksud lewat finish.askUser.",
+		}), "tool:create_transaction:blocked", nil
+	}
+
+	dateSource := dateCheckSourceText(tctx)
+	phrase := period.ParseDatePhrase(dateSource, tctx.Now, tctx.Loc)
+	if phrase.Status == period.PhraseAmbiguous {
+		return mustJSON(map[string]any{
+			"done":   false,
+			"reason": "Frasa tanggal ambigu. Tanyakan tanggal pastinya ke user.",
+		}), "tool:create_transaction:blocked", nil
+	}
+
+	trimmedDate := strings.TrimSpace(args.Date)
+	var occurredAt time.Time
+	switch {
+	case phrase.Status == period.PhraseMatched && phrase.Range.From == phrase.Range.To:
+		if trimmedDate != "" && trimmedDate != phrase.Range.From {
+			return mustJSON(map[string]any{
+				"done":   false,
+				"reason": fmt.Sprintf("Tanggal salah. Teks user berarti %s. Panggil ulang dengan tanggal itu.", phrase.Range.From),
+			}), "tool:create_transaction:blocked", nil
+		}
+		parsed, err := time.ParseInLocation("2006-01-02", phrase.Range.From, tctx.Loc)
+		if err != nil {
+			return mustJSON(map[string]any{"done": false, "reason": "Format tanggal tidak valid."}), "tool:create_transaction:blocked", nil
+		}
+		occurredAt = time.Date(parsed.Year(), parsed.Month(), parsed.Day(), 12, 0, 0, 0, tctx.Loc).UTC()
+	case trimmedDate != "":
+		parsed, err := time.ParseInLocation("2006-01-02", trimmedDate, tctx.Loc)
+		if err != nil || len(trimmedDate) != 10 {
+			return mustJSON(map[string]any{"done": false, "reason": "Format tanggal harus YYYY-MM-DD."}), "tool:create_transaction:blocked", nil
+		}
+		occurredAt = time.Date(parsed.Year(), parsed.Month(), parsed.Day(), 12, 0, 0, 0, tctx.Loc).UTC()
+	default:
+		if rel := parseRelativeDate(dateSource, tctx.Now, tctx.Loc); rel != nil {
+			occurredAt = rel.UTC()
+		} else {
+			occurredAt = tctx.Now.UTC()
+		}
+	}
+
+	src := "chat"
+	if tctx.Source == "voice" {
+		src = "voice"
+	}
+	in := CreateTransactionInput{
+		Type:        txType,
+		Amount:      args.Amount,
+		Description: desc,
+		OccurredAt:  &occurredAt,
+		Source:      src,
+	}
+
+	if txType != "transfer" {
+		if catName := strings.TrimSpace(args.Category); catName != "" {
+			cats, catErr := tctx.loadCategories(ctx, store)
+			if catErr != nil {
+				return "", "", catErr
+			}
+			cat, matched, reason := resolveToolCategory(cats, catName, txType == "expense")
+			if !matched {
+				return mustJSON(map[string]any{"done": false, "reason": reason}), "tool:create_transaction:blocked", nil
+			}
+			if cat.Kind != txType {
+				return mustJSON(map[string]any{"done": false, "reason": "Kategori tidak sesuai dengan tipe transaksi."}), "tool:create_transaction:blocked", nil
+			}
+			catID := cat.ID
+			in.CategoryID = &catID
+		}
+		if accName := strings.TrimSpace(args.Account); accName != "" {
+			accounts, accErr := tctx.loadAccounts(ctx, store)
+			if accErr != nil {
+				return "", "", accErr
+			}
+			acc, ok := findAccountByName(accounts, accName)
+			if !ok {
+				reason := fmt.Sprintf("Akun %q tidak ditemukan.", accName)
+				if list := accountNamesList(accounts); list != "" {
+					reason = fmt.Sprintf("Akun %q tidak ditemukan. Akun yang tersedia: %s.", accName, list)
+				}
+				return mustJSON(map[string]any{"done": false, "reason": reason}), "tool:create_transaction:blocked", nil
+			}
+			accID := acc.ID
+			in.AccountID = &accID
+		}
+	} else {
+		accounts, accErr := tctx.loadAccounts(ctx, store)
+		if accErr != nil {
+			return "", "", accErr
+		}
+		var fromIDPtr, toIDPtr *string
+		if rawFrom := strings.TrimSpace(args.FromAccount); rawFrom != "" {
+			acc, ok := findAccountByName(accounts, rawFrom)
+			if !ok {
+				return mustJSON(map[string]any{"done": false, "reason": fmt.Sprintf("Akun asal %q tidak ditemukan.", rawFrom)}), "tool:create_transaction:blocked", nil
+			}
+			id := acc.ID
+			fromIDPtr = &id
+		}
+		if rawTo := strings.TrimSpace(args.ToAccount); rawTo != "" {
+			acc, ok := findAccountByName(accounts, rawTo)
+			if !ok {
+				return mustJSON(map[string]any{"done": false, "reason": fmt.Sprintf("Akun tujuan %q tidak ditemukan.", rawTo)}), "tool:create_transaction:blocked", nil
+			}
+			id := acc.ID
+			toIDPtr = &id
+		}
+		fromIDPtr, toIDPtr = resolveTransferAccounts(accounts, tctx.RequestText, fromIDPtr, toIDPtr)
+		if fromIDPtr == nil || toIDPtr == nil || *fromIDPtr == *toIDPtr {
+			return mustJSON(map[string]any{
+				"done":   false,
+				"reason": "Untuk transfer, sebutkan akun asal dan akun tujuan yang berbeda lewat finish.askUser.",
+			}), "tool:create_transaction:blocked", nil
+		}
+		in.FromAccountID = fromIDPtr
+		in.ToAccountID = toIDPtr
+	}
+
+	dateKey := occurredAt.In(tctx.Loc).Format("2006-01-02")
+	requestID := fmt.Sprintf("%s:create:%s:%d:%s:%s", tctx.MessageID, txType, args.Amount, normalizeCategoryName(desc), dateKey)
+	if prev, exists := tctx.ExecutedWrites[requestID]; exists {
+		return mustJSON(map[string]any{
+			"done":     true,
+			"skipped":  true,
+			"resultId": prev.ResultID,
+			"id":       prev.TargetID,
+		}), "tool:create_transaction:skipped", nil
+	}
+
+	createdTx, warnings, skipped, err := store.CreateTransaction(ctx, in, requestID)
+	if err != nil {
+		var domain *Error
+		if errors.As(err, &domain) {
+			return mustJSON(map[string]any{"done": false, "reason": domain.Message}), "tool:create_transaction:blocked", nil
+		}
+		return "", "", err
+	}
+	if createdTx.ID != "" {
+		tctx.Observed[createdTx.ID] = createdTx
+	}
+
+	resID := tctx.record(toolResultEntry{
+		Kind: "transaction_created",
+		Created: &toolCreateResult{
+			Transaction: createdTx,
+			Warnings:    warnings,
+			Skipped:     skipped,
+		},
+	})
+	tctx.ExecutedWrites[requestID] = toolWriteRecord{
+		ResultID: resID,
+		Action:   "create",
+		TargetID: createdTx.ID,
+	}
+	tag := "tool:create_transaction"
+	if skipped {
+		tag = "tool:create_transaction:skipped"
+	}
+	return mustJSON(map[string]any{
+		"done":     true,
+		"skipped":  skipped,
+		"resultId": resID,
+		"id":       createdTx.ID,
+	}), tag, nil
+}
+
 func finalizeToolOutcome(tctx *toolTurnContext, finish finishToolArgs) (string, Card) {
 	if ask := sanitizePlainText(finish.AskUser, 400); ask != "" {
 		return ask, Card{
@@ -1612,7 +2033,7 @@ func finalizeToolOutcome(tctx *toolTurnContext, finish finishToolArgs) (string, 
 		if tctx.WriteBlocked || isNegatedWriteTurn(tctx) {
 			msg := sanitizeFinishNote(finish.Note)
 			if msg == "" {
-				msg = "Baik, tidak ada transaksi yang diubah atau dihapus."
+				msg = "Baik, tidak ada transaksi yang dicatat, diubah, atau dihapus."
 			}
 			return msg, Card{
 				Type:  "recommendation",
@@ -1731,6 +2152,24 @@ func renderToolResult(entry toolResultEntry) (string, Card) {
 			Body:   "Transaksi pada " + list.Period.Label,
 			Period: &list.Period,
 			Items:  list.Items,
+		}
+	case "transaction_created":
+		c := entry.Created
+		if c == nil {
+			return "", Card{}
+		}
+		tx := c.Transaction
+		body := fmt.Sprintf("Siap, **%s** sebesar Rp%s (%s) sudah dicatat.",
+			tx.Description, formatRupiahPlain(tx.Amount), shortISODate(tx.OccurredAt))
+		if len(c.Warnings) > 0 && c.Warnings[0].Message != "" {
+			body += " " + strings.TrimSuffix(c.Warnings[0].Message, ".") + "."
+		}
+		return body, Card{
+			Type:        "transaction_result",
+			Title:       "Tercatat: " + tx.Description,
+			Body:        body,
+			Transaction: &tx,
+			Warnings:    c.Warnings,
 		}
 	case "transaction_deleted":
 		w := entry.Write
@@ -1964,6 +2403,41 @@ func isWriteToolRequest(text string) bool {
 	return false
 }
 
+// isCreateToolRequest selects actual transaction recording commands/reports while
+// keeping speculative questions, analytics, and specialized domains out.
+func isCreateToolRequest(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	lower := strings.ToLower(trimmed)
+	if lower == "" || isSpeculativeQuestion(lower) || isWriteToolRequest(text) || isReadToolDataQuestion(text) {
+		return false
+	}
+	for _, excluded := range []string{
+		"budget", "anggaran", "invoice", "faktur", "tagihan", "piutang",
+		"saldo", "estimasi", "proyeksi", "prediksi", "forecast", "cash flow", "arus kas",
+		"mutasi", "rekonsiliasi",
+		"berapa", "ringkasan", "total", "summary", "daftar", "riwayat",
+		"cari ", "cek ", "lihat ", "tampilkan",
+		"mengapa", "kenapa", "penyebab", "banding", "naik", "meningkat", "turun", "melonjak",
+		"paling besar", "termahal", "terbesar",
+		"tidak biasa", "menyimpang", "aneh", "unusual", "anomali",
+		"boros", "wajar", "saran", "menurutmu", "sebaiknya", "tips", "investasi", "dana darurat",
+	} {
+		if strings.Contains(lower, excluded) {
+			return false
+		}
+	}
+	if strings.HasPrefix(lower, "catat ") || strings.HasPrefix(lower, "jangan catat") {
+		return true
+	}
+	_, hasAmt := parseAmountFromText(text)
+	if !hasAmt {
+		return false
+	}
+	words := wordSet(lower)
+	return hasAnyWord(words, "catat", "beli", "bayar", "jajan", "makan", "minum", "terima", "gaji",
+		"tambah", "tambahkan", "abis", "habis", "keluar", "transfer", "nabung", "pindah", "isi", "topup")
+}
+
 func shouldRouteToToolLoop(
 	text string,
 	mergedRequestText string,
@@ -1972,7 +2446,7 @@ func shouldRouteToToolLoop(
 	loc *time.Location,
 	categories []CategoryDTO,
 ) (useLoop bool, isFollowUp bool, isWrite bool) {
-	if isWriteToolRequest(text) {
+	if isWriteToolRequest(text) || isCreateToolRequest(text) {
 		return true, false, true
 	}
 	if isNonReadToolIntent(text) {
@@ -1982,7 +2456,7 @@ func shouldRouteToToolLoop(
 		return true, false, false
 	}
 	if mergedRequestText != text {
-		if isWriteToolRequest(mergedRequestText) {
+		if isWriteToolRequest(mergedRequestText) || isCreateToolRequest(mergedRequestText) {
 			return true, true, true
 		}
 		if isReadToolDataQuestion(mergedRequestText) {
