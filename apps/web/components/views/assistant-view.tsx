@@ -27,14 +27,6 @@ import { cn } from "@/lib/cn";
 import { AssistantCardView } from "@/components/assistant/assistant-card";
 import { RichReply } from "@/components/assistant/rich-reply";
 
-const SUGGESTIONS = [
-  "catat makan siang 25rb",
-  "berapa burn rate & saldo akhir siklus ini",
-  "cek kesehatan keuangan saya",
-  "ada peringatan keuangan hari ini",
-  "estimasi cash flow bulan depan",
-];
-
 // Kartu statistik/informasi tetap disimpan di server untuk grounding AI, namun
 // tidak ditampilkan di gelembung chat agar percakapan tetap ringkas. Hanya
 // kartu yang memerlukan aksi atau konfirmasi langsung yang dirender.
@@ -274,7 +266,7 @@ export function AssistantView() {
 
                   {history.length === 0 && !sending && !activeId ? (
                     <MessageScrollerItem className="flex flex-1">
-                      <Welcome onPick={(text) => send(text)} />
+                      <Welcome />
                     </MessageScrollerItem>
                   ) : null}
 
@@ -322,22 +314,6 @@ export function AssistantView() {
                 <Alert tone="error" action={<button type="button" aria-label="Tutup" onClick={() => setError(null)}><X className="size-4" /></button>}>
                   {error}
                 </Alert>
-              ) : null}
-
-              {history.length > 0 || activeId ? (
-                <div className="flex flex-wrap gap-1.5">
-                  {SUGGESTIONS.slice(0, 3).map((suggestion) => (
-                    <button
-                      key={suggestion}
-                      type="button"
-                      onClick={() => send(suggestion)}
-                      disabled={sending}
-                      className="rounded-full border border-line bg-surface-low px-3.5 py-3 text-sm text-muted transition-colors hover:border-primary/40 hover:text-foreground disabled:opacity-50"
-                    >
-                      {suggestion}
-                    </button>
-                  ))}
-                </div>
               ) : null}
 
               <form
@@ -474,7 +450,7 @@ function AssistantHeader({
   );
 }
 
-function Welcome({ onPick }: { onPick: (text: string) => void }) {
+function Welcome() {
   return (
     <div className="flex flex-1 flex-col items-center justify-center py-12 text-center">
       <span className="grid size-16 place-items-center rounded-full bg-ai/10 text-ai">
@@ -484,18 +460,6 @@ function Welcome({ onPick }: { onPick: (text: string) => void }) {
       <p className="mt-2 max-w-sm text-sm leading-6 text-muted">
         Catat transaksi lewat chat atau suara, pantau burn rate dan kesehatan keuangan, cek peringatan harian, tagihan jatuh tempo, budget, dan estimasi cash flow.
       </p>
-      <div className="mt-6 flex w-full max-w-sm flex-wrap justify-center gap-2">
-        {SUGGESTIONS.map((suggestion) => (
-          <button
-            key={suggestion}
-            type="button"
-            onClick={() => onPick(suggestion)}
-            className="rounded-full border border-line bg-surface-low px-3.5 py-3 text-sm text-muted transition-colors hover:border-primary/40 hover:text-foreground"
-          >
-            {suggestion}
-          </button>
-        ))}
-      </div>
     </div>
   );
 }
