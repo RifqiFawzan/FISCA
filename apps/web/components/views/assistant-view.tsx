@@ -28,10 +28,10 @@ import { RichReply } from "@/components/assistant/rich-reply";
 
 const SUGGESTIONS = [
   "catat makan siang 25rb",
-  "mengapa pengeluaran bulan ini meningkat",
-  "invoice mana yang belum dibayar",
+  "berapa burn rate & saldo akhir siklus ini",
+  "cek kesehatan keuangan saya",
+  "ada peringatan keuangan hari ini",
   "estimasi cash flow bulan depan",
-  "pengeluaran mana yang tidak sesuai anggaran",
 ];
 
 // Kartu statistik/informasi tetap disimpan di server untuk grounding AI, namun
@@ -453,7 +453,7 @@ function Welcome({ onPick }: { onPick: (text: string) => void }) {
       </span>
       <h1 className="mt-5 text-xl font-bold">Halo, saya Asisten FISCA</h1>
       <p className="mt-2 max-w-sm text-sm leading-6 text-muted">
-        Catat transaksi lewat chat atau suara, analisis kenaikan pengeluaran, cek invoice belum dibayar, cek budget, dan estimasi cash flow bulan depan.
+        Catat transaksi lewat chat atau suara, pantau burn rate dan kesehatan keuangan, cek peringatan harian, tagihan jatuh tempo, budget, dan estimasi cash flow.
       </p>
       <div className="mt-6 flex w-full max-w-sm flex-wrap justify-center gap-2">
         {SUGGESTIONS.map((suggestion) => (

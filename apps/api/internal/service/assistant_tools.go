@@ -66,6 +66,9 @@ type assistantToolStore interface {
 	CompareSpending(ctx context.Context, periodRaw string) (toolSpendingComparison, error)
 	LargestTransactions(ctx context.Context, periodRaw, txType string, category *CategoryDTO, limit int) (LargestTransactionsDTO, error)
 	UnusualSpending(ctx context.Context, periodRaw string, category *CategoryDTO) (UnusualSpendingDTO, error)
+	BurnRate(ctx context.Context) (BurnRateDTO, error)
+	FinancialHealth(ctx context.Context) (FinancialHealthDTO, error)
+	Alerts(ctx context.Context) (AlertsSummaryDTO, error)
 	CreateTransaction(ctx context.Context, in CreateTransactionInput, requestID string) (TransactionDTO, []Warning, bool, error)
 	DeleteTransaction(ctx context.Context, targetID, reason, requestID string) (TransactionDTO, bool, error)
 	UpdateTransaction(ctx context.Context, targetID string, in UpdateTransactionInput, requestID string) (TransactionDTO, bool, error)
@@ -204,6 +207,18 @@ func (st serviceToolStore) UnusualSpending(ctx context.Context, periodRaw string
 		catID = category.ID
 	}
 	return st.s.UnusualSpending(ctx, st.q, st.userID, periodRaw, catID)
+}
+
+func (st serviceToolStore) BurnRate(ctx context.Context) (BurnRateDTO, error) {
+	return st.s.BurnRate(ctx, st.q, st.userID)
+}
+
+func (st serviceToolStore) FinancialHealth(ctx context.Context) (FinancialHealthDTO, error) {
+	return st.s.FinancialHealth(ctx, st.q, st.userID)
+}
+
+func (st serviceToolStore) Alerts(ctx context.Context) (AlertsSummaryDTO, error) {
+	return st.s.Alerts(ctx, st.q, st.userID)
 }
 
 func (st serviceToolStore) CreateTransaction(ctx context.Context, in CreateTransactionInput, requestID string) (TransactionDTO, []Warning, bool, error) {
@@ -356,13 +371,16 @@ type toolCreateResult struct {
 
 type toolResultEntry struct {
 	ID           string
-	Kind         string // "expense_summary" | "transaction_list" | "balances" | "budget_status" | "unpaid_invoices" | "cash_flow_forecast" | "spending_comparison" | "largest_transactions" | "unusual_spending" | "transaction_created" | "transaction_deleted" | "transaction_updated" | "budget_proposal"
+	Kind         string // "expense_summary" | "transaction_list" | "balances" | "budget_status" | "unpaid_invoices" | "cash_flow_forecast" | "burn_rate" | "financial_health" | "alerts_summary" | "spending_comparison" | "largest_transactions" | "unusual_spending" | "transaction_created" | "transaction_deleted" | "transaction_updated" | "budget_proposal"
 	Summary      *toolExpenseSummary
 	Transactions *toolTransactionList
 	Balances     []AccountDTO
 	BudgetStatus *toolBudgetStatusData
 	Invoices     []InvoiceDTO
 	Forecast     *CashFlowForecastDTO
+	BurnRate     *BurnRateDTO
+	Health       *FinancialHealthDTO
+	Alerts       *AlertsSummaryDTO
 	Comparison   *toolSpendingComparison
 	Largest      *LargestTransactionsDTO
 	Unusual      *UnusualSpendingDTO
@@ -377,6 +395,7 @@ type toolTurnContext struct {
 	Source           string
 	Today            string
 	Timezone         string
+	PaydayDay        int
 	Now              time.Time
 	Loc              *time.Location
 	CurrentText      string
@@ -406,6 +425,7 @@ func newToolTurnContext(userID uuid.UUID, now time.Time, loc *time.Location, req
 		Source:         "chat",
 		Today:          period.TodayIn(now, loc),
 		Timezone:       loc.String(),
+		PaydayDay:      1,
 		Now:            now,
 		Loc:            loc,
 		CurrentText:    requestText,
@@ -419,6 +439,13 @@ func newToolTurnContext(userID uuid.UUID, now time.Time, loc *time.Location, req
 		ctx.categoriesLoaded = true
 	}
 	return ctx
+}
+
+func (t *toolTurnContext) effectivePaydayDay() int {
+	if t == nil {
+		return 1
+	}
+	return period.NormalizePayday(t.PaydayDay)
 }
 
 func (t *toolTurnContext) record(entry toolResultEntry) string {
@@ -485,13 +512,14 @@ func (s *Service) tryHandleDataQuestionWithTools(
 	readQ := s.poolOr(q)
 	var (
 		loc        = period.Location("")
+		paydayDay  = 1
 		categories []CategoryDTO
 		accounts   []AccountDTO
 		convRows   []generated.AssistantMessage
 	)
 	_ = s.runParallel(ctx, readQ,
 		func(gctx context.Context) error {
-			loc = s.location(gctx, readQ, userID)
+			loc, paydayDay = s.periodPrefs(gctx, readQ, userID)
 			return nil
 		},
 		func(gctx context.Context) error {
@@ -527,7 +555,7 @@ func (s *Service) tryHandleDataQuestionWithTools(
 	now := s.Now()
 	plainHistory, toolHistory, lastTurnUsedReadTool := extractConversationContext(convRows, text)
 	merged := requestText(plainHistory, text)
-	useLoop, isFollowUp, isWrite := shouldRouteToToolLoop(text, merged, lastTurnUsedReadTool, now, loc, categories)
+	useLoop, isFollowUp, isWrite := shouldRouteToToolLoopWithPayday(text, merged, lastTurnUsedReadTool, now, loc, paydayDay, categories)
 	if !useLoop {
 		return toolLoopOutcome{}, false, nil
 	}
@@ -540,6 +568,7 @@ func (s *Service) tryHandleDataQuestionWithTools(
 	defer cancel()
 
 	tctx := newToolTurnContext(userID, now, loc, merged, categories)
+	tctx.PaydayDay = paydayDay
 	tctx.setAccounts(accounts)
 	if msgID := strings.TrimSpace(wc.RequestID); msgID != "" {
 		tctx.MessageID = msgID
@@ -748,7 +777,7 @@ func readToolDefinitions() []ai.ToolDefinition {
 	)
 }
 
-func readToolSystemPrompt(today, tz string, categories []CategoryDTO, accounts []AccountDTO) string {
+func readToolSystemPrompt(today, tz string, paydayDay int, now time.Time, loc *time.Location, categories []CategoryDTO, accounts []AccountDTO) string {
 	catNames := make([]string, 0, len(categories))
 	for _, c := range categories {
 		if name := strings.TrimSpace(c.Name); name != "" {
@@ -769,11 +798,27 @@ func readToolSystemPrompt(today, tz string, categories []CategoryDTO, accounts [
 	if len(accNames) > 0 {
 		accLine = strings.Join(accNames, ", ")
 	}
-	return fmt.Sprintf(`Kamu asisten keuangan Fisca. Hari ini: %s (%s).
+	cycleLine := ""
+	if normPayday := period.NormalizePayday(paydayDay); normPayday > 1 && !now.IsZero() {
+		if loc == nil {
+			loc = period.Location(tz)
+		}
+		curr := period.CurrentCycle(loc, now, normPayday)
+		prev := period.ShiftCycle(curr, -1, loc, normPayday)
+		cycleLine = fmt.Sprintf(
+			"\nSiklus gajian pengguna dimulai tanggal %d: siklus ini = %s s/d %s, siklus lalu = %s s/d %s. Gunakan rentang siklus ini saat user menyebut \"siklus ini\" atau \"bulan ini\", dan siklus lalu saat menyebut \"siklus lalu\" atau \"bulan lalu\".",
+			normPayday,
+			curr.StartDate.In(loc).Format("2006-01-02"),
+			curr.EndDate.In(loc).AddDate(0, 0, -1).Format("2006-01-02"),
+			prev.StartDate.In(loc).Format("2006-01-02"),
+			prev.EndDate.In(loc).AddDate(0, 0, -1).Format("2006-01-02"),
+		)
+	}
+	return fmt.Sprintf(`Kamu asisten keuangan Fisca. Hari ini: %s (%s).%s
 
 Aturan:
 - Untuk pertanyaan tentang data, SELALU panggil tool baca dulu.
-- Pilih tool baca sesuai domain: get_balances (saldo akun), get_budget_status (status/sisa budget), list_unpaid_invoices (invoice/tagihan belum lunas), get_cash_flow_forecast (proyeksi cash flow), compare_spending (kenapa pengeluaran naik/turun atau perbandingan periode), get_largest_transactions (transaksi terbesar), get_unusual_spending (pengeluaran tidak biasa), list_transactions (daftar/cari transaksi), atau get_expense_summary (ringkasan/total pengeluaran).
+- Pilih tool baca sesuai domain: get_balances (saldo akun), get_budget_status (status/sisa budget), list_unpaid_invoices (invoice/tagihan belum lunas), get_cash_flow_forecast (proyeksi cash flow), get_burn_rate (burn rate harian, batas aman belanja harian, dan estimasi saldo akhir siklus/cukup sampai gajian), get_financial_health (kesehatan keuangan, dana darurat/runway, rasio utang/DTI, rasio tabungan), get_alerts (peringatan/alert cashflow, pengingat catat harian, tagihan & langganan jatuh tempo), compare_spending (kenapa pengeluaran naik/turun atau perbandingan periode), get_largest_transactions (transaksi terbesar), get_unusual_spending (pengeluaran tidak biasa), list_transactions (daftar/cari transaksi), atau get_expense_summary (ringkasan/total pengeluaran).
 - Gunakan rentang tanggal persis seperti yang diminta user. Jika tool menolak rentang, panggil ulang segera dengan rentang dari alasan penolakan.
 - Gunakan create_transaction HANYA bila user melaporkan atau memerintahkan pencatatan transaksi aktual (bukan pertanyaan, pengandaian, atau larangan).
 - Bila deskripsi terlalu umum (mis. hanya "bayar 50rb") atau nominal belum jelas, JANGAN panggil create_transaction; tanyakan lewat finish.askUser.
@@ -791,14 +836,14 @@ Aturan:
 - Pertanyaan lanjutan mewarisi filter dari giliran sebelumnya kecuali user mengganti.
 
 Kategori pengguna: %s
-Akun pengguna: %s`, today, tz, catLine, accLine)
+Akun pengguna: %s`, today, tz, cycleLine, catLine, accLine)
 }
 
 func buildToolLoopMessages(tctx *toolTurnContext, history []ai.ToolMessage, cats []CategoryDTO, accs []AccountDTO) []ai.ToolMessage {
 	messages := make([]ai.ToolMessage, 0, len(history)+2)
 	messages = append(messages, ai.ToolMessage{
 		Role:    "system",
-		Content: readToolSystemPrompt(tctx.Today, tctx.Timezone, cats, accs),
+		Content: readToolSystemPrompt(tctx.Today, tctx.Timezone, tctx.effectivePaydayDay(), tctx.Now, tctx.Loc, cats, accs),
 	})
 	messages = append(messages, history...)
 	userContent := strings.TrimSpace(tctx.CurrentText)
@@ -1308,7 +1353,7 @@ func runReadToolLoop(
 func dateCheckSourceText(tctx *toolTurnContext) string {
 	current := strings.TrimSpace(tctx.CurrentText)
 	if current != "" {
-		if period.ParseDatePhrase(current, tctx.Now, tctx.Loc).Status == period.PhraseMatched ||
+		if period.ParseDatePhraseWithPayday(current, tctx.Now, tctx.Loc, tctx.effectivePaydayDay()).Status == period.PhraseMatched ||
 			explicitISODateRe.MatchString(current) {
 			return current
 		}
@@ -1330,7 +1375,7 @@ func shouldRequireReadRetry(tctx *toolTurnContext, args finishToolArgs, guardRet
 		if tctx.WriteIntent && !isWriteToolRequest(tctx.RequestText) {
 			return false
 		}
-		phrase := period.ParseDatePhrase(dateCheckSourceText(tctx), tctx.Now, tctx.Loc)
+		phrase := period.ParseDatePhraseWithPayday(dateCheckSourceText(tctx), tctx.Now, tctx.Loc, tctx.effectivePaydayDay())
 		if phrase.Status != period.PhraseMatched {
 			return false
 		}
@@ -1391,16 +1436,17 @@ func prepareReadToolQuery(
 	expenseOnly bool,
 ) (period.DateRange, period.Range, *CategoryDTO, string, error) {
 	tctx.ReadCalls++
+	paydayDay := tctx.effectivePaydayDay()
 
 	dr := period.DateRange{
 		From: strings.TrimSpace(from),
 		To:   strings.TrimSpace(to),
 	}
-	if ok, reason := period.CheckDateRange(dr, dateCheckSourceText(tctx), tctx.Now, tctx.Loc); !ok {
+	if ok, reason := period.CheckDateRangeWithPayday(dr, dateCheckSourceText(tctx), tctx.Now, tctx.Loc, paydayDay); !ok {
 		return period.DateRange{}, period.Range{}, nil, reason, nil
 	}
 
-	r, err := period.Parse(dr.PeriodKey(), tctx.Loc, tctx.Now)
+	r, err := period.ParseWithPayday(dr.PeriodKey(), tctx.Loc, tctx.Now, paydayDay)
 	if err != nil {
 		return period.DateRange{}, period.Range{}, nil, "Rentang tanggal tidak valid.", nil
 	}
@@ -2161,6 +2207,15 @@ func executeCreateTransaction(
 	return commitCreateTransaction(ctx, store, tctx, prep)
 }
 
+func appendGroundedRupiah(b *strings.Builder, v int64) {
+	if v < 0 {
+		abs := formatRupiahPlain(-v)
+		fmt.Fprintf(b, "Rp%s -Rp%s Rp-%s ", abs, abs, abs)
+		return
+	}
+	fmt.Fprintf(b, "Rp%s ", formatRupiahPlain(v))
+}
+
 func toolTurnGroundingContext(tctx *toolTurnContext, history []ai.ToolMessage) string {
 	var b strings.Builder
 	for _, entry := range tctx.Results {
@@ -2169,30 +2224,29 @@ func toolTurnGroundingContext(tctx *toolTurnContext, history []ai.ToolMessage) s
 			b.WriteByte('\n')
 		}
 		if entry.Summary != nil {
-			fmt.Fprintf(&b, "Rp%s Rp%s Rp%s Rp%s ",
-				formatRupiahPlain(entry.Summary.Summary.Income),
-				formatRupiahPlain(entry.Summary.Summary.Expense),
-				formatRupiahPlain(entry.Summary.Summary.Net),
-				formatRupiahPlain(entry.Summary.FilteredTotal),
-			)
+			for _, v := range []int64{
+				entry.Summary.Summary.Income,
+				entry.Summary.Summary.Expense,
+				entry.Summary.Summary.Net,
+				entry.Summary.FilteredTotal,
+			} {
+				appendGroundedRupiah(&b, v)
+			}
 			for _, c := range entry.Summary.Categories {
-				fmt.Fprintf(&b, "Rp%s ", formatRupiahPlain(c.Total))
+				appendGroundedRupiah(&b, c.Total)
 			}
 		}
 		if entry.BudgetStatus != nil && entry.BudgetStatus.Budget != nil {
 			bud := entry.BudgetStatus.Budget
-			fmt.Fprintf(&b, "Rp%s Rp%s Rp%s Rp%s ",
-				formatRupiahPlain(bud.OverallLimit),
-				formatRupiahPlain(bud.Spent),
-				formatRupiahPlain(bud.Remaining),
-				formatRupiahPlain(bud.Unallocated),
-			)
+			for _, v := range []int64{
+				bud.OverallLimit, bud.Spent, bud.Remaining, bud.Unallocated,
+			} {
+				appendGroundedRupiah(&b, v)
+			}
 			for _, c := range bud.Categories {
-				fmt.Fprintf(&b, "Rp%s Rp%s Rp%s ",
-					formatRupiahPlain(c.Limit),
-					formatRupiahPlain(c.Spent),
-					formatRupiahPlain(c.Remaining),
-				)
+				for _, v := range []int64{c.Limit, c.Spent, c.Remaining} {
+					appendGroundedRupiah(&b, v)
+				}
 			}
 		}
 		if entry.Forecast != nil {
@@ -2203,7 +2257,58 @@ func toolTurnGroundingContext(tctx *toolTurnContext, history []ai.ToolMessage) s
 				fc.OverdueReceivables, fc.OverduePayables,
 				fc.EstimatedIncome, fc.EstimatedExpense, fc.EstimatedNet,
 			} {
-				fmt.Fprintf(&b, "Rp%s ", formatRupiahPlain(v))
+				appendGroundedRupiah(&b, v)
+			}
+		}
+		if entry.BurnRate != nil {
+			br := entry.BurnRate
+			for _, v := range []int64{
+				br.CurrentBalance, br.PeriodExpense, br.ScheduledPayables,
+				br.DailyBurnRate, br.SafeDailySpend,
+				br.ProjectedRemainingExpense, br.ProjectedEndBalance,
+			} {
+				appendGroundedRupiah(&b, v)
+			}
+		}
+		if entry.Health != nil {
+			h := entry.Health
+			for _, v := range []int64{
+				h.EmergencyFund.LiquidBalance,
+				h.EmergencyFund.AverageMonthlyExpense,
+				h.EmergencyFund.RecommendedFund,
+				h.EmergencyFund.Shortfall,
+				h.DebtRatio.TotalUnpaidPayables,
+				h.DebtRatio.CurrentCyclePayables,
+				h.DebtRatio.OverduePayables,
+				h.DebtRatio.AverageMonthlyIncome,
+				h.SavingsRate.PeriodIncome,
+				h.SavingsRate.PeriodExpense,
+				h.SavingsRate.PeriodNet,
+			} {
+				appendGroundedRupiah(&b, v)
+			}
+		}
+		if entry.Alerts != nil {
+			a := entry.Alerts
+			for _, v := range []int64{
+				a.DebtSummary.OverduePayableTotal,
+				a.DebtSummary.DueSoonPayableTotal,
+				a.DebtSummary.OverdueReceivableTotal,
+				a.DebtSummary.DueSoonReceivableTotal,
+				a.DebtSummary.DueSubscriptionTotal,
+				a.Cashflow.PeriodIncome,
+				a.Cashflow.PeriodExpense,
+				a.Cashflow.PeriodNet,
+				a.Cashflow.ProjectedEndBalance,
+				a.Cashflow.DailyBurnRate,
+				a.Cashflow.SafeDailySpend,
+			} {
+				appendGroundedRupiah(&b, v)
+			}
+			for _, item := range a.Items {
+				if item.Amount != nil {
+					appendGroundedRupiah(&b, *item.Amount)
+				}
 			}
 		}
 		if entry.Comparison != nil {
@@ -2213,16 +2318,16 @@ func toolTurnGroundingContext(tctx *toolTurnContext, history []ai.ToolMessage) s
 				comp.Prior.Income, comp.Prior.Expense, comp.Prior.Net,
 				comp.Delta.Income, comp.Delta.Expense, comp.Delta.Net,
 			} {
-				fmt.Fprintf(&b, "Rp%s ", formatRupiahPlain(v))
+				appendGroundedRupiah(&b, v)
 			}
 		}
 		if len(entry.Balances) > 0 {
 			var total int64
 			for _, acc := range entry.Balances {
 				total += acc.Balance
-				fmt.Fprintf(&b, "Rp%s ", formatRupiahPlain(acc.Balance))
+				appendGroundedRupiah(&b, acc.Balance)
 			}
-			fmt.Fprintf(&b, "Rp%s ", formatRupiahPlain(total))
+			appendGroundedRupiah(&b, total)
 		}
 	}
 	for _, msg := range history {
@@ -2533,6 +2638,15 @@ func dispatchReadTool(
 	case "get_cash_flow_forecast":
 		content, rejected, err = executeGetCashFlowForecast(ctx, store, tctx)
 		return content, rejected, true, err
+	case "get_burn_rate":
+		content, rejected, err = executeGetBurnRate(ctx, store, tctx)
+		return content, rejected, true, err
+	case "get_financial_health":
+		content, rejected, err = executeGetFinancialHealth(ctx, store, tctx)
+		return content, rejected, true, err
+	case "get_alerts":
+		content, rejected, err = executeGetAlerts(ctx, store, tctx)
+		return content, rejected, true, err
 	case "compare_spending":
 		content, rejected, err = executeCompareSpending(ctx, store, tctx, tc.Function.Arguments)
 		return content, rejected, true, err
@@ -2632,11 +2746,17 @@ func isNonReadToolIntent(text string) bool {
 	for _, excluded := range []string{
 		"hapus", "buang", "hilangkan", "batalkan",
 		"mutasi", "rekonsiliasi",
-		"boros", "wajar", "saran", "menurutmu", "sebaiknya", "tips", "investasi", "dana darurat",
+		"boros", "wajar", "saran", "menurutmu", "sebaiknya", "tips", "investasi",
 	} {
 		if strings.Contains(lower, excluded) {
 			return true
 		}
+	}
+	if strings.Contains(lower, "apa itu") || strings.Contains(lower, "pengertian ") {
+		return true
+	}
+	if strings.Contains(lower, "dana darurat") && !containsAny(lower, "saya", "aku", "ku", "cek", "berapa", "cukup", "status", "runway", "lihat") {
+		return true
 	}
 	if strings.Contains(lower, "bagaimana") && !strings.HasPrefix(lower, "bagaimana dengan ") {
 		return true
@@ -2678,11 +2798,18 @@ func isReadToolDataQuestion(text string) bool {
 		"budget", "anggaran",
 		"invoice", "faktur", "piutang", "jatuh tempo", "belum dibayar", "belum lunas",
 		"estimasi", "proyeksi", "prediksi", "perkiraan", "forecast", "cash flow", "arus kas",
+		"burn rate", "laju pengeluaran", "batas aman", "saldo akhir", "cukup sampai gajian", "habis kapan", "kapan habis",
+		"kesehatan keuangan", "financial health", "runway", "rasio utang", "debt to income", "rasio tabungan",
+		"peringatan", "pengingat", "alert", "notifikasi",
+		"siklus ini", "siklus lalu",
 		"mengapa", "kenapa", "penyebab", "banding", "naik", "meningkat", "turun", "melonjak",
 		"paling besar", "termahal", "terbesar",
 		"tidak biasa", "menyimpang", "aneh", "unusual", "anomali",
 		"cari transaksi",
 	) {
+		return true
+	}
+	if strings.Contains(lower, "dana darurat") && containsAny(lower, "saya", "aku", "ku", "cek", "berapa", "cukup", "status", "runway", "lihat") {
 		return true
 	}
 	if strings.Contains(lower, "tagihan") && !hasAnyWord(words, "bayar", "catat", "beli") {
@@ -2701,6 +2828,10 @@ func isReadToolDataQuestion(text string) bool {
 }
 
 func isReadToolFollowUp(text string, now time.Time, loc *time.Location, categories []CategoryDTO) bool {
+	return isReadToolFollowUpWithPayday(text, now, loc, 1, categories)
+}
+
+func isReadToolFollowUpWithPayday(text string, now time.Time, loc *time.Location, paydayDay int, categories []CategoryDTO) bool {
 	if isNonReadToolIntent(text) {
 		return false
 	}
@@ -2708,7 +2839,7 @@ func isReadToolFollowUp(text string, now time.Time, loc *time.Location, categori
 	if trimmed == "" {
 		return false
 	}
-	if period.ParseDatePhrase(trimmed, now, loc).Status != period.PhraseNone || explicitISODateRe.MatchString(trimmed) {
+	if period.ParseDatePhraseWithPayday(trimmed, now, loc, paydayDay).Status != period.PhraseNone || explicitISODateRe.MatchString(trimmed) {
 		return true
 	}
 	lower := strings.ToLower(trimmed)
@@ -2772,6 +2903,9 @@ func isCreateToolRequest(text string) bool {
 	for _, excluded := range []string{
 		"budget", "anggaran", "invoice", "faktur", "tagihan", "piutang",
 		"saldo", "estimasi", "proyeksi", "prediksi", "forecast", "cash flow", "arus kas",
+		"burn rate", "laju pengeluaran", "batas aman", "saldo akhir", "cukup sampai gajian",
+		"kesehatan keuangan", "financial health", "runway", "rasio utang", "debt to income", "rasio tabungan",
+		"peringatan", "pengingat", "alert", "notifikasi",
 		"mutasi", "rekonsiliasi",
 		"berapa", "ringkasan", "total", "summary", "daftar", "riwayat",
 		"cari ", "cek ", "lihat ", "tampilkan",
@@ -2804,6 +2938,18 @@ func shouldRouteToToolLoop(
 	loc *time.Location,
 	categories []CategoryDTO,
 ) (useLoop bool, isFollowUp bool, isWrite bool) {
+	return shouldRouteToToolLoopWithPayday(text, mergedRequestText, lastTurnUsedReadTool, now, loc, 1, categories)
+}
+
+func shouldRouteToToolLoopWithPayday(
+	text string,
+	mergedRequestText string,
+	lastTurnUsedReadTool bool,
+	now time.Time,
+	loc *time.Location,
+	paydayDay int,
+	categories []CategoryDTO,
+) (useLoop bool, isFollowUp bool, isWrite bool) {
 	if strings.TrimSpace(text) == "" || isUpcomingSpendingAdvice(text) {
 		return false, false, false
 	}
@@ -2816,7 +2962,7 @@ func shouldRouteToToolLoop(
 			isBudgetProposalRequest(strings.ToLower(mergedRequestText))
 		return true, true, mergedWrite
 	}
-	if lastTurnUsedReadTool && !isReadToolDataQuestion(text) && isReadToolFollowUp(text, now, loc, categories) {
+	if lastTurnUsedReadTool && !isReadToolDataQuestion(text) && isReadToolFollowUpWithPayday(text, now, loc, paydayDay, categories) {
 		return true, true, false
 	}
 	return true, false, false

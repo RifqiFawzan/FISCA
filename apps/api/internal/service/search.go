@@ -335,6 +335,12 @@ func detectPeriodPhrase(text string, year int) (periodKey, label string) {
 		label  string
 	}{
 		{"hari ini", "today", "hari ini"},
+		{"siklus lalu", "last_month", "siklus lalu"},
+		{"siklus kemarin", "last_month", "siklus lalu"},
+		{"siklus sebelumnya", "last_month", "siklus lalu"},
+		{"siklus depan", "next_month", "siklus depan"},
+		{"siklus ini", "this_month", "siklus ini"},
+		{"siklus berjalan", "this_month", "siklus ini"},
 		{"bulan lalu", "last_month", "bulan lalu"},
 		{"bulan kemarin", "last_month", "bulan lalu"},
 		{"bulan depan", "next_month", "bulan depan"},

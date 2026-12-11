@@ -3322,7 +3322,7 @@ export interface components {
          * @description Kontrak visual asisten (plan.md §7.3)
          * @enum {string}
          */
-        AssistantCardType: "transaction_result" | "clarification" | "financial_summary" | "spending_comparison" | "historical_search" | "largest_transaction" | "unusual_spending" | "budget_status" | "budget_proposal" | "invoice_list" | "cash_flow_forecast" | "recommendation" | "account_balance" | "delete_confirmation" | "correction_confirmation" | "error";
+        AssistantCardType: "transaction_result" | "clarification" | "financial_summary" | "spending_comparison" | "historical_search" | "largest_transaction" | "unusual_spending" | "budget_status" | "budget_proposal" | "invoice_list" | "cash_flow_forecast" | "burn_rate" | "financial_health" | "alerts_summary" | "recommendation" | "account_balance" | "delete_confirmation" | "correction_confirmation" | "error";
         AssistantRequest: {
             /** Format: uuid */
             conversationId?: string;
@@ -3346,6 +3346,9 @@ export interface components {
             unusual?: components["schemas"]["UnusualSpending"];
             comparison?: components["schemas"]["SpendingComparison"];
             forecast?: components["schemas"]["CashFlowForecast"];
+            burnRate?: components["schemas"]["BurnRate"];
+            financialHealth?: components["schemas"]["FinancialHealth"];
+            alerts?: components["schemas"]["AlertsSummary"];
             categories?: components["schemas"]["CategorySpend"][];
             /** @description Saldo per akun untuk kartu account_balance */
             accounts?: components["schemas"]["Account"][];

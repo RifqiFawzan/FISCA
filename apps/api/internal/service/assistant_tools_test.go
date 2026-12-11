@@ -46,6 +46,9 @@ type fakeReadToolStore struct {
 	compareFn         func(periodRaw string) toolSpendingComparison
 	largestFn         func(periodRaw, txType string, category *CategoryDTO, limit int) LargestTransactionsDTO
 	unusualFn         func(periodRaw string, category *CategoryDTO) UnusualSpendingDTO
+	burnRateFn        func() BurnRateDTO
+	healthFn          func() FinancialHealthDTO
+	alertsFn          func() AlertsSummaryDTO
 	createProposalFn  func(in CreateProposalInput, requestID string) (BudgetProposalDTO, error)
 	createFn          func(in CreateTransactionInput, requestID string) (TransactionDTO, []Warning, error)
 	deleteFn          func(targetID, reason, requestID string) (TransactionDTO, error)
@@ -201,6 +204,27 @@ func (f *fakeReadToolStore) UnusualSpending(_ context.Context, periodRaw string,
 		return f.unusualFn(periodRaw, category), nil
 	}
 	return UnusualSpendingDTO{}, nil
+}
+
+func (f *fakeReadToolStore) BurnRate(_ context.Context) (BurnRateDTO, error) {
+	if f.burnRateFn != nil {
+		return f.burnRateFn(), nil
+	}
+	return BurnRateDTO{}, nil
+}
+
+func (f *fakeReadToolStore) FinancialHealth(_ context.Context) (FinancialHealthDTO, error) {
+	if f.healthFn != nil {
+		return f.healthFn(), nil
+	}
+	return FinancialHealthDTO{}, nil
+}
+
+func (f *fakeReadToolStore) Alerts(_ context.Context) (AlertsSummaryDTO, error) {
+	if f.alertsFn != nil {
+		return f.alertsFn(), nil
+	}
+	return AlertsSummaryDTO{}, nil
 }
 
 func (f *fakeReadToolStore) DeleteTransaction(_ context.Context, targetID, reason, requestID string) (TransactionDTO, bool, error) {
@@ -697,8 +721,16 @@ func TestIsReadToolDataQuestionRoutingBoundary(t *testing.T) {
 		{text: "transaksi paling besar bulan ini", want: true},
 		{text: "apakah ada pengeluaran tidak biasa bulan ini", want: true},
 		{text: "cari transaksi kopi", want: true},
+		{text: "berapa burn rate dan saldo akhir siklus ini", want: true},
+		{text: "apakah saldo cukup sampai gajian", want: true},
+		{text: "cek kesehatan keuangan saya", want: true},
+		{text: "berapa runway dana darurat saya", want: true},
+		{text: "cek rasio utang terhadap pemasukan", want: true},
+		{text: "ada peringatan atau alert hari ini", want: true},
+		{text: "pengeluaran siklus lalu", want: true},
 
 		// Negative cases: must stay on specialized or write handlers
+		{text: "apa itu dana darurat?", want: false},
 		{text: "catat makan siang 25rb", want: false},
 		{text: "beli kopi 18rb", want: false},
 		{text: "terima gaji 5jt", want: false},
@@ -1762,6 +1794,18 @@ func (s *statefulToolStore) LargestTransactions(_ context.Context, _ string, _ s
 
 func (s *statefulToolStore) UnusualSpending(_ context.Context, _ string, _ *CategoryDTO) (UnusualSpendingDTO, error) {
 	return UnusualSpendingDTO{}, nil
+}
+
+func (s *statefulToolStore) BurnRate(_ context.Context) (BurnRateDTO, error) {
+	return BurnRateDTO{}, nil
+}
+
+func (s *statefulToolStore) FinancialHealth(_ context.Context) (FinancialHealthDTO, error) {
+	return FinancialHealthDTO{}, nil
+}
+
+func (s *statefulToolStore) Alerts(_ context.Context) (AlertsSummaryDTO, error) {
+	return AlertsSummaryDTO{}, nil
 }
 
 func (s *statefulToolStore) DeleteTransaction(_ context.Context, _, _, _ string) (TransactionDTO, bool, error) {
@@ -3159,6 +3203,297 @@ func TestStep6BConsultationAdviceAndGroundingGuard(t *testing.T) {
 		}
 		if !strings.Contains(out.Reply, "Rp45.000") {
 			t.Errorf("reply = %q, want Rp45.000", out.Reply)
+		}
+	})
+}
+
+func TestAssistantInsightToolsAndPaydayCycle(t *testing.T) {
+	now, loc := testWIBTime(2026, time.December, 10, 15)
+	cats := defaultTestCategories()
+
+	t.Run("get_burn_rate formats negative projected end balance and allows grounded advice", func(t *testing.T) {
+		store := &fakeReadToolStore{
+			categories: cats,
+			burnRateFn: func() BurnRateDTO {
+				days := 8
+				depletion := "2026-12-18"
+				return BurnRateDTO{
+					Period:                 PeriodDTO{Key: "2026-11-16..2026-12-15", Label: "16 Nov - 15 Des 2026"},
+					PaydayDay:              16,
+					NextPaydayDate:         "2026-12-16",
+					TotalDays:              30,
+					DaysElapsed:            25,
+					DaysRemaining:          5,
+					CurrentBalance:         1_200_000,
+					PeriodExpense:          3_750_000,
+					ScheduledPayables:      300_000,
+					DailyBurnRate:          150_000,
+					SafeDailySpend:         180_000,
+					ProjectedEndBalance:    -150_000,
+					DaysUntilDepletion:     &days,
+					EstimatedDepletionDate: &depletion,
+					Status:                 "deficit",
+					BasisNote:              "Dihitung dari pengeluaran 25 hari berjalan.",
+				}
+			},
+		}
+		caller := &mockToolCaller{
+			t: t,
+			steps: []scriptedToolStep{
+				func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+					return toolCallResponse("tc_1", "get_burn_rate", map[string]any{})
+				},
+				func(t *testing.T, req ai.ToolChatRequest) ai.ToolChatResponse {
+					if len(req.Messages) == 0 || !strings.Contains(req.Messages[0].Content, "get_burn_rate") {
+						t.Fatalf("system prompt should advertise get_burn_rate")
+					}
+					return toolCallResponse("tc_2", "finish", map[string]any{
+						"resultIds": []string{"res_1"},
+						"note":      "Berikut kondisi burn rate kamu.",
+						"advice":    "Agar tidak defisit Rp150.000, jaga belanja harian di bawah Rp180.000.",
+					})
+				},
+			},
+		}
+		tctx := newToolTurnContext(uuid.New(), now, loc, "berapa burn rate siklus ini?", cats)
+		tctx.PaydayDay = 16
+		out, err := runReadToolLoop(context.Background(), caller, store, tctx, nil)
+		if err != nil {
+			t.Fatalf("runReadToolLoop() error = %v", err)
+		}
+		if out.Card.Type != "burn_rate" || out.Card.BurnRate == nil {
+			t.Fatalf("unexpected card = %+v", out.Card)
+		}
+		if !strings.Contains(out.Reply, "Rp150.000") || !strings.Contains(out.Reply, "Rp180.000") || !strings.Contains(out.Reply, "defisit Rp150.000") {
+			t.Errorf("unexpected burn rate reply: %s", out.Reply)
+		}
+	})
+
+	t.Run("get_financial_health formats runway dti and savings rate", func(t *testing.T) {
+		runway := 4.5
+		dti := 0.12
+		sr := 0.25
+		store := &fakeReadToolStore{
+			categories: cats,
+			healthFn: func() FinancialHealthDTO {
+				return FinancialHealthDTO{
+					Period:          PeriodDTO{Key: "2026-12", Label: "Desember 2026"},
+					PaydayDay:       1,
+					OverallStatus:   "fair",
+					SufficientData:  true,
+					CompletedCycles: 3,
+					EmergencyFund: EmergencyFundMetricDTO{
+						LiquidBalance:         18_000_000,
+						AverageMonthlyExpense: 4_000_000,
+						RunwayMonths:          &runway,
+						TargetMonths:          6,
+						RecommendedFund:       24_000_000,
+						Shortfall:             6_000_000,
+						Status:                "adequate",
+					},
+					DebtRatio: DebtRatioMetricDTO{
+						TotalUnpaidPayables:  1_200_000,
+						AverageMonthlyIncome: 10_000_000,
+						DebtToIncomeRatio:    &dti,
+						HealthyThreshold:     0.30,
+						Status:               "healthy",
+					},
+					SavingsRate: SavingsRateMetricDTO{
+						PeriodIncome:  10_000_000,
+						PeriodExpense: 7_500_000,
+						PeriodNet:     2_500_000,
+						Rate:          &sr,
+						TargetRate:    0.20,
+						Status:        "healthy",
+					},
+				}
+			},
+		}
+		caller := &mockToolCaller{
+			t: t,
+			steps: []scriptedToolStep{
+				func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+					return toolCallResponse("tc_1", "get_financial_health", map[string]any{})
+				},
+				func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+					return toolCallResponse("tc_2", "finish", map[string]any{
+						"resultIds": []string{"res_1"},
+						"note":      "Ini ringkasan kesehatan keuanganmu.",
+						"advice":    "Tambahkan dana darurat sebesar Rp6.000.000 secara bertahap agar mencapai target 6 bulan.",
+					})
+				},
+			},
+		}
+		tctx := newToolTurnContext(uuid.New(), now, loc, "cek kesehatan keuangan saya", cats)
+		out, err := runReadToolLoop(context.Background(), caller, store, tctx, nil)
+		if err != nil {
+			t.Fatalf("runReadToolLoop() error = %v", err)
+		}
+		if out.Card.Type != "financial_health" || out.Card.FinancialHealth == nil {
+			t.Fatalf("unexpected card = %+v", out.Card)
+		}
+		for _, want := range []string{"4.5 bulan", "12.0%", "25.0%", "Rp6.000.000"} {
+			if !strings.Contains(out.Reply, want) {
+				t.Errorf("health reply missing %q: %s", want, out.Reply)
+			}
+		}
+	})
+
+	t.Run("get_alerts renders both active and empty alert states", func(t *testing.T) {
+		amt := int64(350_000)
+		storeWithItems := &fakeReadToolStore{
+			categories: cats,
+			alertsFn: func() AlertsSummaryDTO {
+				return AlertsSummaryDTO{
+					Period:        PeriodDTO{Key: "2026-12", Label: "Desember 2026"},
+					CriticalCount: 1,
+					DailyLogging:  DailyLoggingStatusDTO{LoggedToday: false},
+					Items: []AlertItemDTO{
+						{
+							ID:       "payable_overdue",
+							Category: "payable",
+							Severity: "critical",
+							Title:    "Tagihan listrik lewat jatuh tempo",
+							Message:  "Total Rp350.000 sudah melewati jatuh tempo.",
+							Amount:   &amt,
+						},
+					},
+				}
+			},
+		}
+		caller1 := &mockToolCaller{
+			t: t,
+			steps: []scriptedToolStep{
+				func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+					return toolCallResponse("tc_1", "get_alerts", map[string]any{})
+				},
+				func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+					return toolCallResponse("tc_2", "finish", map[string]any{
+						"resultIds": []string{"res_1"},
+						"note":      "Berikut daftar pengingat saat ini.",
+					})
+				},
+			},
+		}
+		tctx1 := newToolTurnContext(uuid.New(), now, loc, "ada peringatan hari ini?", cats)
+		out1, err := runReadToolLoop(context.Background(), caller1, storeWithItems, tctx1, nil)
+		if err != nil {
+			t.Fatalf("runReadToolLoop(alerts non-empty) error = %v", err)
+		}
+		if out1.Card.Type != "alerts_summary" || !strings.Contains(out1.Reply, "[Kritis]") || !strings.Contains(out1.Reply, "Rp350.000") {
+			t.Errorf("unexpected alerts reply: %s (card=%+v)", out1.Reply, out1.Card)
+		}
+
+		storeEmpty := &fakeReadToolStore{
+			categories: cats,
+			alertsFn: func() AlertsSummaryDTO {
+				return AlertsSummaryDTO{
+					Period:       PeriodDTO{Key: "2026-12", Label: "Desember 2026"},
+					DailyLogging: DailyLoggingStatusDTO{LoggedToday: true},
+					Items:        []AlertItemDTO{},
+				}
+			},
+		}
+		caller2 := &mockToolCaller{
+			t: t,
+			steps: []scriptedToolStep{
+				func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+					return toolCallResponse("tc_1", "get_alerts", map[string]any{})
+				},
+				func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+					return toolCallResponse("tc_2", "finish", map[string]any{
+						"resultIds": []string{"res_1"},
+						"note":      "",
+					})
+				},
+			},
+		}
+		tctx2 := newToolTurnContext(uuid.New(), now, loc, "ada peringatan hari ini?", cats)
+		out2, err := runReadToolLoop(context.Background(), caller2, storeEmpty, tctx2, nil)
+		if err != nil {
+			t.Fatalf("runReadToolLoop(alerts empty) error = %v", err)
+		}
+		if !strings.Contains(out2.Reply, "Tidak ada peringatan mendesak") || !strings.Contains(out2.Reply, "sudah tercatat") {
+			t.Errorf("unexpected empty alerts reply: %s", out2.Reply)
+		}
+	})
+
+	t.Run("payday cycle 16 rejects calendar range and resolves cycle dates", func(t *testing.T) {
+		store := &fakeReadToolStore{
+			categories: cats,
+			summaryFn: func(r period.Range, _ period.DateRange, _ *CategoryDTO) toolExpenseSummary {
+				return toolExpenseSummary{
+					Period:  periodDTO(r),
+					Summary: SummaryDTO{Expense: 420_000, Net: -420_000},
+				}
+			},
+		}
+		caller := &mockToolCaller{
+			t: t,
+			steps: []scriptedToolStep{
+				func(t *testing.T, req ai.ToolChatRequest) ai.ToolChatResponse {
+					sys := req.Messages[0].Content
+					if !strings.Contains(sys, "2026-11-16 s/d 2026-12-15") {
+						t.Fatalf("system prompt missing payday 16 active cycle dates: %s", sys)
+					}
+					return toolCallResponse("tc_1", "get_expense_summary", map[string]any{
+						"from": "2026-12-01",
+						"to":   "2026-12-31",
+					})
+				},
+				func(t *testing.T, req ai.ToolChatRequest) ai.ToolChatResponse {
+					last := req.Messages[len(req.Messages)-1]
+					if !strings.Contains(last.Content, "2026-11-16 s/d 2026-12-15") {
+						t.Fatalf("expected payday rejection hint, got %s", last.Content)
+					}
+					return toolCallResponse("tc_2", "get_expense_summary", map[string]any{
+						"from": "2026-11-16",
+						"to":   "2026-12-15",
+					})
+				},
+				func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+					return toolCallResponse("tc_3", "finish", map[string]any{
+						"resultIds": []string{"res_1"},
+						"note":      "Berikut ringkasannya.",
+					})
+				},
+			},
+		}
+		tctx := newToolTurnContext(uuid.New(), now, loc, "berapa pengeluaran siklus ini?", cats)
+		tctx.PaydayDay = 16
+		out, err := runReadToolLoop(context.Background(), caller, store, tctx, nil)
+		if err != nil {
+			t.Fatalf("runReadToolLoop(payday 16) error = %v", err)
+		}
+		if store.capturedSpan.From != "2026-11-16" || store.capturedSpan.To != "2026-12-15" {
+			t.Errorf("capturedSpan = %+v, want 2026-11-16..2026-12-15", store.capturedSpan)
+		}
+		if !strings.Contains(out.Reply, "Rp420.000") {
+			t.Errorf("reply missing Rp420.000: %s", out.Reply)
+		}
+
+		// Also verify get_budget_status enforces payday 16 cycle key.
+		budgetCaller := &mockToolCaller{
+			t: t,
+			steps: []scriptedToolStep{
+				func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+					return toolCallResponse("tc_1", "get_budget_status", map[string]any{"period": "this_month"})
+				},
+				func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+					return toolCallResponse("tc_2", "finish", map[string]any{
+						"resultIds": []string{"res_1"},
+						"note":      "Berikut status budget siklus ini.",
+					})
+				},
+			},
+		}
+		budgetTctx := newToolTurnContext(uuid.New(), now, loc, "cek budget bulan ini", cats)
+		budgetTctx.PaydayDay = 16
+		if _, err := runReadToolLoop(context.Background(), budgetCaller, store, budgetTctx, nil); err != nil {
+			t.Fatalf("runReadToolLoop(budget payday 16) error = %v", err)
+		}
+		if store.capturedPeriod != "2026-11-16..2026-12-15" {
+			t.Errorf("budget capturedPeriod = %q, want 2026-11-16..2026-12-15", store.capturedPeriod)
 		}
 	})
 }

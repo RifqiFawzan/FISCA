@@ -56,6 +56,31 @@ func TestHeuristicIntentHandlesUserQuestions(t *testing.T) {
 			input:    "bayar tagihan listrik 200rb",
 			wantKind: "create_transaction",
 		},
+		{
+			name:     "burn rate and end balance projection",
+			input:    "berapa burn rate harian dan estimasi saldo akhir saya",
+			wantKind: "burn_rate",
+		},
+		{
+			name:     "burn rate enough until payday",
+			input:    "apakah saldo saya cukup sampai gajian?",
+			wantKind: "burn_rate",
+		},
+		{
+			name:     "financial health and personal emergency runway",
+			input:    "cek kesehatan keuangan dan runway dana darurat saya",
+			wantKind: "financial_health",
+		},
+		{
+			name:     "emergency fund concept stays unknown",
+			input:    "apa itu dana darurat?",
+			wantKind: "unknown",
+		},
+		{
+			name:     "active alerts and reminders",
+			input:    "ada peringatan atau alert keuangan hari ini?",
+			wantKind: "alerts_summary",
+		},
 	}
 
 	for _, tc := range cases {

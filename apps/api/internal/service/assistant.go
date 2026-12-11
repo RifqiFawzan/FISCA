@@ -36,14 +36,17 @@ type Card struct {
 	Currency   string `json:"currency,omitempty"`
 	NeedsReply bool   `json:"needsReply,omitempty"`
 
-	Transaction *TransactionDTO        `json:"transaction,omitempty"`
-	Summary     *SummaryDTO            `json:"summary,omitempty"`
-	Period      *PeriodDTO             `json:"period,omitempty"`
-	Budget      *BudgetDTO             `json:"budget,omitempty"`
-	Proposal    *BudgetProposalDTO     `json:"proposal,omitempty"`
-	Unusual     *UnusualSpendingDTO    `json:"unusual,omitempty"`
-	Comparison  *SpendingComparisonDTO `json:"comparison,omitempty"`
-	Forecast    *CashFlowForecastDTO   `json:"forecast,omitempty"`
+	Transaction     *TransactionDTO        `json:"transaction,omitempty"`
+	Summary         *SummaryDTO            `json:"summary,omitempty"`
+	Period          *PeriodDTO             `json:"period,omitempty"`
+	Budget          *BudgetDTO             `json:"budget,omitempty"`
+	Proposal        *BudgetProposalDTO     `json:"proposal,omitempty"`
+	Unusual         *UnusualSpendingDTO    `json:"unusual,omitempty"`
+	Comparison      *SpendingComparisonDTO `json:"comparison,omitempty"`
+	Forecast        *CashFlowForecastDTO   `json:"forecast,omitempty"`
+	BurnRate        *BurnRateDTO           `json:"burnRate,omitempty"`
+	FinancialHealth *FinancialHealthDTO    `json:"financialHealth,omitempty"`
+	Alerts          *AlertsSummaryDTO      `json:"alerts,omitempty"`
 
 	Categories []CategorySpendDTO `json:"categories,omitempty"`
 	// Accounts menopang kartu saldo: daftar nama + saldo per akun hasil
@@ -340,10 +343,14 @@ func (s *Service) ensureConversation(ctx context.Context, q *generated.Queries, 
 }
 
 func resolveQueryPeriod(text, intentKind, modelPeriod string, now time.Time, loc *time.Location) (periodKey string, ambiguous bool) {
+	return resolveQueryPeriodWithPayday(text, intentKind, modelPeriod, now, loc, 1)
+}
+
+func resolveQueryPeriodWithPayday(text, intentKind, modelPeriod string, now time.Time, loc *time.Location, paydayDay int) (periodKey string, ambiguous bool) {
 	if loc == nil {
 		loc = period.Location("")
 	}
-	phrase := period.ParseDatePhrase(text, now, loc)
+	phrase := period.ParseDatePhraseWithPayday(text, now, loc, paydayDay)
 	switch intentKind {
 	case "spending_summary", "largest_transactions", "search":
 		if phrase.Status == period.PhraseAmbiguous {
@@ -376,8 +383,8 @@ func (s *Service) routeIntent(
 ) (string, Card, error) {
 	readQ := s.poolOr(q)
 	now := s.Now()
-	loc := s.location(ctx, readQ, userID)
-	periodRaw, ambiguousPeriod := resolveQueryPeriod(text, intent.Kind, intent.Period, now, loc)
+	loc, paydayDay := s.periodPrefs(ctx, readQ, userID)
+	periodRaw, ambiguousPeriod := resolveQueryPeriodWithPayday(text, intent.Kind, intent.Period, now, loc, paydayDay)
 	if ambiguousPeriod {
 		msg := "Frasa tanggal pada pertanyaanmu masih ambigu. Bisa sebutkan tanggal atau rentang tanggal pastinya?"
 		return msg, Card{
@@ -440,7 +447,7 @@ func (s *Service) routeIntent(
 			queryText = text
 		}
 		var periodOverride, periodLabel string
-		if phrase := period.ParseDatePhrase(text, now, loc); phrase.Status == period.PhraseMatched {
+		if phrase := period.ParseDatePhraseWithPayday(text, now, loc, paydayDay); phrase.Status == period.PhraseMatched {
 			periodOverride = periodRaw
 			periodLabel = phrase.Label
 		}
@@ -458,6 +465,12 @@ func (s *Service) routeIntent(
 		return s.handleBudgetStatus(ctx, readQ, userID, periodRaw)
 	case "weekly_spending_advice":
 		return s.handleWeeklySpendingAdvice(ctx, readQ, userID)
+	case "burn_rate":
+		return s.handleBurnRate(ctx, readQ, userID)
+	case "financial_health":
+		return s.handleFinancialHealth(ctx, readQ, userID)
+	case "alerts_summary":
+		return s.handleAlertsSummary(ctx, readQ, userID)
 	case "proposal":
 		return s.handleBudgetProposal(ctx, q, userID, text, intent, periodRaw, wc)
 	case "balance":
@@ -474,11 +487,11 @@ func (s *Service) routeIntent(
 				Body:  msg,
 			}, nil
 		}
-		return "Aku bisa mencatat transaksi, menampilkan ringkasan, membandingkan pengeluaran, mengecek budget, mengecek invoice belum dibayar, dan memperkirakan cash flow bulan depan. Contoh: \"catat makan siang 25rb\".",
+		return "Aku bisa mencatat transaksi, menampilkan ringkasan, membandingkan pengeluaran, mengecek budget, menghitung burn rate, memeriksa kesehatan keuangan, mengecek pengingat, mengecek invoice belum dibayar, dan memperkirakan cash flow siklus berikutnya. Contoh: \"catat makan siang 25rb\".",
 			Card{
 				Type:  "recommendation",
 				Title: "Mau mulai dari mana?",
-				Body:  "Coba tulis: catat kopi 18rb, mengapa pengeluaran bulan ini meningkat, invoice mana yang belum dibayar, atau estimasi cash flow bulan depan.",
+				Body:  "Coba tulis: catat kopi 18rb, berapa burn rate bulan ini, cek kesehatan keuangan saya, ada peringatan keuangan hari ini, atau estimasi cash flow bulan depan.",
 			}, nil
 	}
 }
@@ -742,6 +755,208 @@ func formatCashFlowForecastResult(fc CashFlowForecastDTO) (string, Card) {
 		Summary:  &summary,
 		Forecast: &fc,
 	}
+}
+
+func (s *Service) handleBurnRate(ctx context.Context, q *generated.Queries, userID uuid.UUID) (string, Card, error) {
+	b, err := s.BurnRate(ctx, q, userID)
+	if err != nil {
+		return "", Card{}, err
+	}
+	reply, card := formatBurnRateResult(b)
+	return reply, card, nil
+}
+
+func formatBurnRateResult(b BurnRateDTO) (string, Card) {
+	endBalanceLabel := "Rp" + formatRupiahPlain(b.ProjectedEndBalance)
+	if b.ProjectedEndBalance < 0 {
+		endBalanceLabel = "defisit Rp" + formatRupiahPlain(-b.ProjectedEndBalance)
+	}
+
+	var bld strings.Builder
+	fmt.Fprintf(&bld, "Burn rate periode %s (hari %d dari %d, sisa %d hari): rata-rata pengeluaran Rp%s/hari dengan estimasi saldo akhir siklus %s.",
+		b.Period.Label,
+		b.DaysElapsed,
+		b.TotalDays,
+		b.DaysRemaining,
+		formatRupiahPlain(b.DailyBurnRate),
+		endBalanceLabel,
+	)
+
+	fmt.Fprintf(&bld, "\n\n- **Saldo aktif saat ini**: Rp%s", formatRupiahPlain(b.CurrentBalance))
+	if b.ScheduledPayables > 0 {
+		fmt.Fprintf(&bld, " (menyisihkan tagihan jatuh tempo siklus ini Rp%s)", formatRupiahPlain(b.ScheduledPayables))
+	}
+	if b.DaysRemaining > 0 {
+		fmt.Fprintf(&bld, "\n- **Batas aman harian**: Rp%s/hari untuk %d hari tersisa", formatRupiahPlain(b.SafeDailySpend), b.DaysRemaining)
+	} else {
+		fmt.Fprintf(&bld, "\n- **Batas aman harian**: Rp%s untuk hari terakhir siklus", formatRupiahPlain(b.SafeDailySpend))
+	}
+	if b.DaysUntilDepletion != nil && b.EstimatedDepletionDate != nil {
+		if *b.DaysUntilDepletion == 0 {
+			bld.WriteString("\n- **Ketahanan saldo**: saldo aktif berisiko habis hari ini jika pengeluaran berlanjut")
+		} else {
+			fmt.Fprintf(&bld, "\n- **Ketahanan saldo**: sekitar %d hari (perkiraan habis %s jika laju pengeluaran konstan)", *b.DaysUntilDepletion, *b.EstimatedDepletionDate)
+		}
+	}
+	if b.BasisNote != "" {
+		fmt.Fprintf(&bld, "\n\nCatatan: %s", b.BasisNote)
+	}
+
+	return bld.String(), Card{
+		Type:     "burn_rate",
+		Title:    "Burn rate " + b.Period.Label,
+		Body:     b.BasisNote,
+		Period:   &b.Period,
+		BurnRate: &b,
+	}
+}
+
+func (s *Service) handleFinancialHealth(ctx context.Context, q *generated.Queries, userID uuid.UUID) (string, Card, error) {
+	h, err := s.FinancialHealth(ctx, q, userID)
+	if err != nil {
+		return "", Card{}, err
+	}
+	reply, card := formatFinancialHealthResult(h)
+	return reply, card, nil
+}
+
+func healthOverallLabel(status string) string {
+	switch status {
+	case "strong":
+		return "Sehat & kuat"
+	case "healthy":
+		return "Sehat"
+	case "fair":
+		return "Cukup baik"
+	case "attention":
+		return "Perlu perhatian"
+	case "critical":
+		return "Perlu perbaikan segera"
+	default:
+		return "Data belum cukup"
+	}
+}
+
+func formatFinancialHealthResult(h FinancialHealthDTO) (string, Card) {
+	var bld strings.Builder
+	fmt.Fprintf(&bld, "Status kesehatan keuangan (%s): **%s**.",
+		h.Period.Label,
+		healthOverallLabel(h.OverallStatus),
+	)
+
+	if h.EmergencyFund.RunwayMonths != nil {
+		shortfallNote := ""
+		if h.EmergencyFund.Shortfall > 0 {
+			shortfallNote = fmt.Sprintf(", kekurangan target Rp%s", formatRupiahPlain(h.EmergencyFund.Shortfall))
+		}
+		fmt.Fprintf(&bld, "\n\n- **Dana darurat (runway)**: saldo likuid Rp%s cukup untuk **%.1f bulan** terhadap target %d bulan (rata-rata pengeluaran Rp%s/bulan)%s",
+			formatRupiahPlain(h.EmergencyFund.LiquidBalance),
+			*h.EmergencyFund.RunwayMonths,
+			h.EmergencyFund.TargetMonths,
+			formatRupiahPlain(h.EmergencyFund.AverageMonthlyExpense),
+			shortfallNote,
+		)
+	} else {
+		fmt.Fprintf(&bld, "\n\n- **Dana darurat (runway)**: saldo likuid Rp%s, namun belum ada catatan pengeluaran untuk menghitung runway bulanan.",
+			formatRupiahPlain(h.EmergencyFund.LiquidBalance),
+		)
+	}
+
+	overdueNote := ""
+	if h.DebtRatio.OverduePayables > 0 {
+		overdueNote = fmt.Sprintf(", termasuk lewat jatuh tempo Rp%s", formatRupiahPlain(h.DebtRatio.OverduePayables))
+	}
+	switch {
+	case h.DebtRatio.DebtToIncomeRatio != nil:
+		fmt.Fprintf(&bld, "\n- **Rasio utang (DTI)**: tagihan belum lunas Rp%s%s (**%.1f%%** dari rata-rata pemasukan Rp%s/bulan; batas sehat <= 30%%)",
+			formatRupiahPlain(h.DebtRatio.TotalUnpaidPayables),
+			overdueNote,
+			*h.DebtRatio.DebtToIncomeRatio*100,
+			formatRupiahPlain(h.DebtRatio.AverageMonthlyIncome),
+		)
+	case h.DebtRatio.TotalUnpaidPayables > 0:
+		fmt.Fprintf(&bld, "\n- **Rasio utang (DTI)**: tagihan belum lunas Rp%s%s, belum ada pemasukan acuan untuk menghitung rasio.",
+			formatRupiahPlain(h.DebtRatio.TotalUnpaidPayables),
+			overdueNote,
+		)
+	default:
+		bld.WriteString("\n- **Rasio utang (DTI)**: Rp0 (tidak ada tagihan payable yang belum lunas)")
+	}
+
+	if h.SavingsRate.Rate != nil {
+		fmt.Fprintf(&bld, "\n- **Rasio tabungan siklus ini**: **%.1f%%** (%s; target >= 20%%)",
+			*h.SavingsRate.Rate*100,
+			formatSignedRupiahPlain(h.SavingsRate.PeriodNet),
+		)
+	} else {
+		fmt.Fprintf(&bld, "\n- **Rasio tabungan siklus ini**: belum ada pemasukan tercatat pada siklus berjalan (pengeluaran Rp%s)",
+			formatRupiahPlain(h.SavingsRate.PeriodExpense),
+		)
+	}
+
+	if !h.SufficientData && len(h.Limitations) > 0 {
+		fmt.Fprintf(&bld, "\n\nCatatan: %s", h.Limitations[0])
+	}
+
+	return bld.String(), Card{
+		Type:            "financial_health",
+		Title:           "Kesehatan keuangan",
+		Body:            "Ringkasan dana darurat, rasio utang, dan rasio tabungan pada " + h.Period.Label + ".",
+		Period:          &h.Period,
+		FinancialHealth: &h,
+	}
+}
+
+func (s *Service) handleAlertsSummary(ctx context.Context, q *generated.Queries, userID uuid.UUID) (string, Card, error) {
+	a, err := s.Alerts(ctx, q, userID)
+	if err != nil {
+		return "", Card{}, err
+	}
+	reply, card := formatAlertsResult(a)
+	return reply, card, nil
+}
+
+func alertSeverityLabel(severity string) string {
+	switch severity {
+	case "critical":
+		return "Kritis"
+	case "warning":
+		return "Peringatan"
+	default:
+		return "Info"
+	}
+}
+
+func formatAlertsResult(a AlertsSummaryDTO) (string, Card) {
+	card := Card{
+		Type:   "alerts_summary",
+		Title:  "Peringatan & pengingat",
+		Body:   fmt.Sprintf("%d peringatan aktif pada %s.", len(a.Items), a.Period.Label),
+		Period: &a.Period,
+		Alerts: &a,
+	}
+	if len(a.Items) == 0 {
+		logState := "belum tercatat"
+		if a.DailyLogging.LoggedToday {
+			logState = "sudah tercatat"
+		}
+		reply := fmt.Sprintf("Tidak ada peringatan mendesak untuk %s. Pencatatan hari ini %s dan arus kas berada dalam kondisi aman.",
+			a.Period.Label, logState)
+		return reply, card
+	}
+
+	var bld strings.Builder
+	fmt.Fprintf(&bld, "Ada %d peringatan aktif pada %s (%d kritis, %d peringatan, %d info):",
+		len(a.Items), a.Period.Label, a.CriticalCount, a.WarningCount, a.InfoCount)
+	limit := min(8, len(a.Items))
+	for _, item := range a.Items[:limit] {
+		fmt.Fprintf(&bld, "\n- **[%s] %s**: %s",
+			alertSeverityLabel(item.Severity), item.Title, item.Message)
+	}
+	if len(a.Items) > limit {
+		fmt.Fprintf(&bld, "\n\nMenampilkan %d dari %d peringatan. Lihat daftar lengkapnya di Beranda.", limit, len(a.Items))
+	}
+	return bld.String(), card
 }
 
 type toolBudgetStatusData struct {
@@ -2032,6 +2247,11 @@ func resolveCreateAmount(aiAmount int64, text string) (int64, bool) {
 	return 0, false
 }
 
+func hasExplicitAmount(text string) bool {
+	_, ok := parseAmountFromText(text)
+	return ok
+}
+
 func heuristicIntent(text string, now time.Time) ai.Intent {
 	lower := strings.ToLower(text)
 	// 0.8 sits above createConfidenceThreshold: the heuristic fires only on
@@ -2049,6 +2269,14 @@ func heuristicIntent(text string, now time.Time) ai.Intent {
 		strings.Contains(lower, "hilangkan"), strings.Contains(lower, "batalkan"):
 		intent.Kind = "delete_transaction"
 		intent.Query = text
+	case containsAny(lower, "alert", "peringatan", "pengingat", "reminder", "notifikasi") &&
+		(!hasAnyWord(words, "catat", "bayar", "beli") || !hasExplicitAmount(text)):
+		intent.Kind = "alerts_summary"
+	case containsAny(lower, "burn rate", "laju pengeluaran", "batas aman", "saldo akhir", "cukup sampai gajian", "habis kapan", "kapan habis"):
+		intent.Kind = "burn_rate"
+	case containsAny(lower, "kesehatan keuangan", "financial health", "runway", "rasio utang", "debt to income", "rasio tabungan") ||
+		(strings.Contains(lower, "dana darurat") && containsAny(lower, "saya", "aku", "cek", "berapa", "cukup", "status", "lihat") && !strings.Contains(lower, "apa itu")):
+		intent.Kind = "financial_health"
 	case strings.Contains(lower, "invoice"), strings.Contains(lower, "faktur"),
 		strings.Contains(lower, "piutang"), strings.Contains(lower, "jatuh tempo"),
 		strings.Contains(lower, "belum dibayar"), strings.Contains(lower, "belum lunas"),

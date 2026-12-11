@@ -1,10 +1,14 @@
 package service
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/fisca-app/fisca/apps/api/internal/infrastructure/database/generated"
 	"github.com/fisca-app/fisca/apps/api/internal/period"
 )
 
@@ -173,4 +177,56 @@ func buildBurnRate(
 		Status:                    status,
 		BasisNote:                 basisNote,
 	}
+}
+
+// BurnRate computes the active cycle burn rate, safe daily spend, and projected
+// cycle-end balance from live accounts, period totals, and unpaid payables.
+func (s *Service) BurnRate(ctx context.Context, q *generated.Queries, userID uuid.UUID) (BurnRateDTO, error) {
+	loc, paydayDay, err := s.UserPeriodPrefs(ctx, q, userID)
+	if err != nil {
+		return BurnRateDTO{}, err
+	}
+
+	now := s.Now()
+	activeCycle := period.CurrentCycle(loc, now, paydayDay)
+
+	var (
+		totals     SummaryDTO
+		accounts   []AccountDTO
+		invoices   []InvoiceDTO
+		invoicesOK bool
+	)
+	if err := s.runParallel(ctx, q,
+		func(gctx context.Context) error {
+			var err error
+			totals, err = totalsFor(gctx, q, userID, activeCycle)
+			return err
+		},
+		func(gctx context.Context) error {
+			var err error
+			accounts, err = s.ListAccounts(gctx, q, userID)
+			return err
+		},
+		func(gctx context.Context) error {
+			var err error
+			invoices, err = s.ListInvoices(gctx, q, userID, ListInvoicesInput{
+				Direction: "payable",
+				Status:    "unpaid",
+				Limit:     100,
+			})
+			invoicesOK = err == nil
+			return nil
+		},
+	); err != nil {
+		return BurnRateDTO{}, err
+	}
+
+	var unpaidPayables []InvoiceDTO
+	if invoicesOK {
+		unpaidPayables = invoices
+	}
+	if br := buildBurnRate(activeCycle, paydayDay, accounts, totals.Expense, unpaidPayables, now, loc); br != nil {
+		return *br, nil
+	}
+	return BurnRateDTO{}, nil
 }

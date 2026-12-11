@@ -549,21 +549,24 @@ func TestContractMatchesLiveAPI(t *testing.T) {
 
 	// --- assistant (drives every reachable card type) ------------------------
 	assistantMessages := []string{
-		"catat kopi uji 15rb",                          // transaction_result
-		"catat 25rb",                                   // clarification
-		"berapa pengeluaran bulan ini",                 // financial_summary
-		"mengapa pengeluaran bulan ini meningkat",      // spending_comparison
-		"cari transaksi kopi",                          // historical_search
-		"transaksi paling besar bulan ini",             // largest_transaction
-		"apakah ada pengeluaran tidak biasa bulan ini", // unusual_spending
-		"cek budget bulan ini",                         // budget_status
-		"ubah budget jadi 3jt",                         // budget_proposal
-		"invoice mana yang belum dibayar",              // invoice_list
-		"estimasi cash flow bulan depan",               // cash_flow_forecast
-		"halo apa kabar",                               // recommendation
-		"cek saldo",                                    // account_balance
-		"ubah kopi uji jadi 15rb",                      // correction_confirmation (koreksi menunggu konfirmasi, belum berubah)
-		"hapus transaksi kopi uji",                     // delete_confirmation (kandidat; penghapusan baru jalan lewat tombol)
+		"catat kopi uji 15rb",                                   // transaction_result
+		"catat 25rb",                                            // clarification
+		"berapa pengeluaran bulan ini",                          // financial_summary
+		"mengapa pengeluaran bulan ini meningkat",               // spending_comparison
+		"cari transaksi kopi",                                   // historical_search
+		"transaksi paling besar bulan ini",                      // largest_transaction
+		"apakah ada pengeluaran tidak biasa bulan ini",          // unusual_spending
+		"cek budget bulan ini",                                  // budget_status
+		"ubah budget jadi 3jt",                                  // budget_proposal
+		"invoice mana yang belum dibayar",                       // invoice_list
+		"estimasi cash flow bulan depan",                        // cash_flow_forecast
+		"berapa burn rate harian dan estimasi saldo akhir saya", // burn_rate
+		"cek kesehatan keuangan dan runway dana darurat saya",   // financial_health
+		"ada peringatan atau alert keuangan hari ini",           // alerts_summary
+		"halo apa kabar",                                        // recommendation
+		"cek saldo",                                             // account_balance
+		"ubah kopi uji jadi 15rb",                               // correction_confirmation (koreksi menunggu konfirmasi, belum berubah)
+		"hapus transaksi kopi uji",                              // delete_confirmation (kandidat; penghapusan baru jalan lewat tombol)
 	}
 	var conversationID string
 	for i, message := range assistantMessages {

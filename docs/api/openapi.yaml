@@ -2621,6 +2621,9 @@ components:
         - budget_proposal
         - invoice_list
         - cash_flow_forecast
+        - burn_rate
+        - financial_health
+        - alerts_summary
         - recommendation
         - account_balance
         - delete_confirmation
@@ -2654,6 +2657,9 @@ components:
         unusual: {$ref: '#/components/schemas/UnusualSpending'}
         comparison: {$ref: '#/components/schemas/SpendingComparison'}
         forecast: {$ref: '#/components/schemas/CashFlowForecast'}
+        burnRate: {$ref: '#/components/schemas/BurnRate'}
+        financialHealth: {$ref: '#/components/schemas/FinancialHealth'}
+        alerts: {$ref: '#/components/schemas/AlertsSummary'}
         categories:
           type: array
           items: {$ref: '#/components/schemas/CategorySpend'}

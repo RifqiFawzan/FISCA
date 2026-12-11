@@ -123,3 +123,54 @@ func TestCheckDateRange(t *testing.T) {
 		t.Errorf("inverted range = (%v, %q), want from > to rejection", ok, reason)
 	}
 }
+
+func TestParseDatePhraseWithPayday(t *testing.T) {
+	loc := jakarta(t)
+	now := time.Date(2026, time.December, 10, 15, 0, 0, 0, loc)
+
+	cases := []struct {
+		name      string
+		text      string
+		paydayDay int
+		wantFrom  string
+		wantTo    string
+		wantLabel string
+	}{
+		{"siklus ini payday 16", "pengeluaran siklus ini", 16, "2026-11-16", "2026-12-15", "siklus ini"},
+		{"bulan ini payday 16", "pengeluaran bulan ini", 16, "2026-11-16", "2026-12-15", "siklus ini"},
+		{"periode gajian berjalan payday 16", "cek periode gajian ini", 16, "2026-11-16", "2026-12-15", "siklus ini"},
+		{"siklus lalu payday 16", "pengeluaran siklus lalu", 16, "2026-10-16", "2026-11-15", "siklus lalu"},
+		{"bulan lalu payday 16", "pengeluaran bulan lalu", 16, "2026-10-16", "2026-11-15", "siklus lalu"},
+		{"kemarin unaffected by payday", "pengeluaran kemarin", 16, "2026-12-09", "2026-12-09", "kemarin"},
+		{"bulan ini payday 1 keeps calendar", "pengeluaran bulan ini", 1, "2026-12-01", "2026-12-31", "bulan ini"},
+		{"bulan lalu payday 1 keeps calendar", "pengeluaran bulan lalu", 1, "2026-11-01", "2026-11-30", "bulan lalu"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ParseDatePhraseWithPayday(tc.text, now, loc, tc.paydayDay)
+			if got.Status != PhraseMatched {
+				t.Fatalf("status = %q, want matched", got.Status)
+			}
+			if got.Range.From != tc.wantFrom || got.Range.To != tc.wantTo || got.Label != tc.wantLabel {
+				t.Fatalf("got (%s..%s, %q), want (%s..%s, %q)",
+					got.Range.From, got.Range.To, got.Label, tc.wantFrom, tc.wantTo, tc.wantLabel)
+			}
+		})
+	}
+}
+
+func TestCheckDateRangeWithPayday(t *testing.T) {
+	loc := jakarta(t)
+	now := time.Date(2026, time.December, 10, 15, 0, 0, 0, loc)
+
+	ok, reason := CheckDateRangeWithPayday(DateRange{From: "2026-12-01", To: "2026-12-31"}, "pengeluaran siklus ini", now, loc, 16)
+	if ok || !strings.Contains(reason, "2026-11-16 s/d 2026-12-15") {
+		t.Errorf("calendar range with payday 16 = (%v, %q), want rejection pointing to 2026-11-16 s/d 2026-12-15", ok, reason)
+	}
+
+	ok, reason = CheckDateRangeWithPayday(DateRange{From: "2026-11-16", To: "2026-12-15"}, "pengeluaran bulan ini", now, loc, 16)
+	if !ok || reason != "" {
+		t.Errorf("exact payday cycle range = (%v, %q), want (true, \"\")", ok, reason)
+	}
+}

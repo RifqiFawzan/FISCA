@@ -222,6 +222,42 @@ func domainReadToolDefinitions() []ai.ToolDefinition {
 				},
 			},
 		},
+		{
+			Type: "function",
+			Function: ai.ToolFunctionDef{
+				Name:        "get_burn_rate",
+				Description: "Mengambil burn rate pengeluaran harian, batas aman belanja per hari, ketahanan saldo, dan estimasi saldo akhir siklus berjalan (termasuk tagihan jatuh tempo).",
+				Parameters: map[string]any{
+					"type":       "object",
+					"properties": map[string]any{},
+					"required":   []string{},
+				},
+			},
+		},
+		{
+			Type: "function",
+			Function: ai.ToolFunctionDef{
+				Name:        "get_financial_health",
+				Description: "Mengambil metrik kesehatan keuangan: ketahanan dana darurat (runway bulan), rasio utang terhadap pemasukan (DTI), dan rasio tabungan siklus berjalan.",
+				Parameters: map[string]any{
+					"type":       "object",
+					"properties": map[string]any{},
+					"required":   []string{},
+				},
+			},
+		},
+		{
+			Type: "function",
+			Function: ai.ToolFunctionDef{
+				Name:        "get_alerts",
+				Description: "Mengambil daftar peringatan dan pengingat aktif: pengingat catat transaksi harian, tagihan & piutang jatuh tempo, langganan jatuh tempo, dan alert kondisi cashflow.",
+				Parameters: map[string]any{
+					"type":       "object",
+					"properties": map[string]any{},
+					"required":   []string{},
+				},
+			},
+		},
 	}
 }
 
@@ -230,12 +266,13 @@ func validateToolPeriodKey(rawPeriod string, tctx *toolTurnContext, defaultPerio
 	if raw == "" {
 		raw = defaultPeriod
 	}
+	paydayDay := tctx.effectivePaydayDay()
 	dateSrc := dateCheckSourceText(tctx)
-	if phrase := period.ParseDatePhrase(dateSrc, tctx.Now, tctx.Loc); phrase.Status == period.PhraseAmbiguous {
+	if phrase := period.ParseDatePhraseWithPayday(dateSrc, tctx.Now, tctx.Loc, paydayDay); phrase.Status == period.PhraseAmbiguous {
 		return "", period.Range{}, "Frasa tanggal ambigu. Tanyakan tanggal pastinya ke user."
 	}
 
-	r, err := period.Parse(raw, tctx.Loc, tctx.Now)
+	r, err := period.ParseWithPayday(raw, tctx.Loc, tctx.Now, paydayDay)
 	if err != nil {
 		return "", period.Range{}, "Format periode tidak valid. Gunakan this_month, last_month, YYYY-MM, atau YYYY-MM-DD..YYYY-MM-DD."
 	}
@@ -244,7 +281,7 @@ func validateToolPeriodKey(rawPeriod string, tctx *toolTurnContext, defaultPerio
 		From: r.StartDate.In(tctx.Loc).Format("2006-01-02"),
 		To:   r.EndDate.In(tctx.Loc).AddDate(0, 0, -1).Format("2006-01-02"),
 	}
-	if ok, reason := period.CheckDateRange(dr, dateSrc, tctx.Now, tctx.Loc); !ok {
+	if ok, reason := period.CheckDateRangeWithPayday(dr, dateSrc, tctx.Now, tctx.Loc, paydayDay); !ok {
 		return "", period.Range{}, reason
 	}
 	return dr.PeriodKey(), r, ""
@@ -574,6 +611,142 @@ func executeGetUnusualSpending(
 	}), false, nil
 }
 
+func executeGetBurnRate(
+	ctx context.Context,
+	store assistantToolStore,
+	tctx *toolTurnContext,
+) (string, bool, error) {
+	tctx.ReadCalls++
+
+	b, err := store.BurnRate(ctx)
+	if err != nil {
+		return "", false, err
+	}
+
+	resID := tctx.record(toolResultEntry{
+		Kind:     "burn_rate",
+		BurnRate: &b,
+	})
+	return mustJSON(map[string]any{
+		"ok":                     true,
+		"resultId":               resID,
+		"period":                 b.Period.Label,
+		"paydayDay":              b.PaydayDay,
+		"nextPaydayDate":         b.NextPaydayDate,
+		"daysElapsed":            b.DaysElapsed,
+		"daysRemaining":          b.DaysRemaining,
+		"currentBalance":         b.CurrentBalance,
+		"periodExpense":          b.PeriodExpense,
+		"scheduledPayables":      b.ScheduledPayables,
+		"dailyBurnRate":          b.DailyBurnRate,
+		"safeDailySpend":         b.SafeDailySpend,
+		"projectedEndBalance":    b.ProjectedEndBalance,
+		"daysUntilDepletion":     b.DaysUntilDepletion,
+		"estimatedDepletionDate": b.EstimatedDepletionDate,
+		"status":                 b.Status,
+		"hasData":                true,
+	}), false, nil
+}
+
+func executeGetFinancialHealth(
+	ctx context.Context,
+	store assistantToolStore,
+	tctx *toolTurnContext,
+) (string, bool, error) {
+	tctx.ReadCalls++
+
+	h, err := store.FinancialHealth(ctx)
+	if err != nil {
+		return "", false, err
+	}
+
+	resID := tctx.record(toolResultEntry{
+		Kind:   "financial_health",
+		Health: &h,
+	})
+	return mustJSON(map[string]any{
+		"ok":              true,
+		"resultId":        resID,
+		"period":          h.Period.Label,
+		"overallStatus":   h.OverallStatus,
+		"sufficientData":  h.SufficientData,
+		"completedCycles": h.CompletedCycles,
+		"emergencyFund": map[string]any{
+			"liquidBalance":         h.EmergencyFund.LiquidBalance,
+			"averageMonthlyExpense": h.EmergencyFund.AverageMonthlyExpense,
+			"runwayMonths":          h.EmergencyFund.RunwayMonths,
+			"targetMonths":          h.EmergencyFund.TargetMonths,
+			"recommendedFund":       h.EmergencyFund.RecommendedFund,
+			"shortfall":             h.EmergencyFund.Shortfall,
+			"status":                h.EmergencyFund.Status,
+		},
+		"debtRatio": map[string]any{
+			"totalUnpaidPayables":  h.DebtRatio.TotalUnpaidPayables,
+			"overduePayables":      h.DebtRatio.OverduePayables,
+			"averageMonthlyIncome": h.DebtRatio.AverageMonthlyIncome,
+			"debtToIncomeRatio":    h.DebtRatio.DebtToIncomeRatio,
+			"status":               h.DebtRatio.Status,
+		},
+		"savingsRate": map[string]any{
+			"periodNet": h.SavingsRate.PeriodNet,
+			"rate":      h.SavingsRate.Rate,
+			"status":    h.SavingsRate.Status,
+		},
+		"hasData": true,
+	}), false, nil
+}
+
+func executeGetAlerts(
+	ctx context.Context,
+	store assistantToolStore,
+	tctx *toolTurnContext,
+) (string, bool, error) {
+	tctx.ReadCalls++
+
+	a, err := store.Alerts(ctx)
+	if err != nil {
+		return "", false, err
+	}
+
+	resID := tctx.record(toolResultEntry{
+		Kind:   "alerts_summary",
+		Alerts: &a,
+	})
+
+	limit := min(8, len(a.Items))
+	compactItems := make([]map[string]any, 0, limit)
+	for _, item := range a.Items[:limit] {
+		row := map[string]any{
+			"id":       item.ID,
+			"category": item.Category,
+			"severity": item.Severity,
+			"title":    item.Title,
+			"message":  capRunes(item.Message, 140),
+		}
+		if item.Amount != nil {
+			row["amount"] = *item.Amount
+		}
+		if item.DueDate != nil {
+			row["dueDate"] = *item.DueDate
+		}
+		compactItems = append(compactItems, row)
+	}
+
+	return mustJSON(map[string]any{
+		"ok":             true,
+		"resultId":       resID,
+		"period":         a.Period.Label,
+		"totalItems":     len(a.Items),
+		"criticalCount":  a.CriticalCount,
+		"warningCount":   a.WarningCount,
+		"infoCount":      a.InfoCount,
+		"loggedToday":    a.DailyLogging.LoggedToday,
+		"cashflowStatus": a.Cashflow.Status,
+		"items":          compactItems,
+		"hasData":        true,
+	}), false, nil
+}
+
 func renderDomainReadToolResult(entry toolResultEntry) (string, Card, bool) {
 	switch entry.Kind {
 	case "balances":
@@ -593,6 +766,24 @@ func renderDomainReadToolResult(entry toolResultEntry) (string, Card, bool) {
 			return "", Card{}, true
 		}
 		reply, card := formatCashFlowForecastResult(*entry.Forecast)
+		return reply, card, true
+	case "burn_rate":
+		if entry.BurnRate == nil {
+			return "", Card{}, true
+		}
+		reply, card := formatBurnRateResult(*entry.BurnRate)
+		return reply, card, true
+	case "financial_health":
+		if entry.Health == nil {
+			return "", Card{}, true
+		}
+		reply, card := formatFinancialHealthResult(*entry.Health)
+		return reply, card, true
+	case "alerts_summary":
+		if entry.Alerts == nil {
+			return "", Card{}, true
+		}
+		reply, card := formatAlertsResult(*entry.Alerts)
 		return reply, card, true
 	case "spending_comparison":
 		if entry.Comparison == nil {

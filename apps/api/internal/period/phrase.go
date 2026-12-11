@@ -42,6 +42,8 @@ type DatePhraseResult struct {
 
 var (
 	ambiguousDatePhraseRe = regexp.MustCompile(`\b(?:jumat|senin|selasa|rabu|kamis|sabtu|minggu)\s+depan\b|\bakhir\s+bulan\b`)
+	siklusLaluRe          = regexp.MustCompile(`\b(?:siklus|periode\s+gajian)\s+(?:lalu|kemarin|sebelumnya)\b`)
+	siklusIniRe           = regexp.MustCompile(`\b(?:siklus|periode\s+gajian)\s+(?:ini|berjalan|sekarang)\b`)
 	kemarinLusaRe         = regexp.MustCompile(`\bkemarin\s+lusa\b`)
 	bulanKemarinRe        = regexp.MustCompile(`\bbulan\s+kemarin\b`)
 	kemarinRe             = regexp.MustCompile(`\bkemarin\b`)
@@ -65,9 +67,17 @@ func TodayIn(now time.Time, loc *time.Location) string {
 // relative to now in loc. Checked longest/most-specific first so "kemarin lusa"
 // and "bulan kemarin" are never misread as "kemarin".
 func ParseDatePhrase(text string, now time.Time, loc *time.Location) DatePhraseResult {
+	return ParseDatePhraseWithPayday(text, now, loc, 1)
+}
+
+// ParseDatePhraseWithPayday resolves Indonesian relative date phrases relative
+// to now in loc and the user's payday cycle start day (1..28). When paydayDay > 1,
+// "bulan ini"/"siklus ini" and "bulan lalu"/"siklus lalu" map to payday cycles.
+func ParseDatePhraseWithPayday(text string, now time.Time, loc *time.Location, paydayDay int) DatePhraseResult {
 	if loc == nil {
 		loc = Location("")
 	}
+	paydayDay = NormalizePayday(paydayDay)
 	local := now.In(loc)
 	today := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, loc)
 	lower := strings.ToLower(text)
@@ -75,11 +85,23 @@ func ParseDatePhrase(text string, now time.Time, loc *time.Location) DatePhraseR
 	if ambiguousDatePhraseRe.MatchString(lower) {
 		return DatePhraseResult{Status: PhraseAmbiguous}
 	}
+	if siklusLaluRe.MatchString(lower) {
+		r := ShiftCycle(CurrentCycle(loc, now, paydayDay), -1, loc, paydayDay)
+		return matchedRange(r, loc, "siklus lalu")
+	}
+	if siklusIniRe.MatchString(lower) {
+		r := CurrentCycle(loc, now, paydayDay)
+		return matchedRange(r, loc, "siklus ini")
+	}
 	if kemarinLusaRe.MatchString(lower) {
 		d := today.AddDate(0, 0, -2)
 		return matchedSingleDay(d, "kemarin lusa")
 	}
 	if bulanKemarinRe.MatchString(lower) {
+		if paydayDay > 1 {
+			r := ShiftCycle(CurrentCycle(loc, now, paydayDay), -1, loc, paydayDay)
+			return matchedRange(r, loc, "siklus lalu")
+		}
 		return matchedPrevMonth(today, loc, "bulan lalu")
 	}
 	if kemarinRe.MatchString(lower) {
@@ -119,9 +141,17 @@ func ParseDatePhrase(text string, now time.Time, loc *time.Location) DatePhraseR
 		}
 	}
 	if bulanLaluRe.MatchString(lower) {
+		if paydayDay > 1 {
+			r := ShiftCycle(CurrentCycle(loc, now, paydayDay), -1, loc, paydayDay)
+			return matchedRange(r, loc, "siklus lalu")
+		}
 		return matchedPrevMonth(today, loc, "bulan lalu")
 	}
 	if bulanIniRe.MatchString(lower) {
+		if paydayDay > 1 {
+			r := CurrentCycle(loc, now, paydayDay)
+			return matchedRange(r, loc, "siklus ini")
+		}
 		firstOfThis := time.Date(today.Year(), today.Month(), 1, 0, 0, 0, 0, loc)
 		lastOfThis := firstOfThis.AddDate(0, 1, -1)
 		return DatePhraseResult{
@@ -136,10 +166,16 @@ func ParseDatePhrase(text string, now time.Time, loc *time.Location) DatePhraseR
 // CheckDateRange verifies model-supplied YYYY-MM-DD bounds against any date
 // phrase present in requestText, returning a concrete rejection reason on mismatch.
 func CheckDateRange(args DateRange, requestText string, now time.Time, loc *time.Location) (bool, string) {
+	return CheckDateRangeWithPayday(args, requestText, now, loc, 1)
+}
+
+// CheckDateRangeWithPayday verifies model-supplied YYYY-MM-DD bounds against any
+// date phrase in requestText using paydayDay for monthly/cycle phrases.
+func CheckDateRangeWithPayday(args DateRange, requestText string, now time.Time, loc *time.Location, paydayDay int) (bool, string) {
 	if loc == nil {
 		loc = Location("")
 	}
-	expected := ParseDatePhrase(requestText, now, loc)
+	expected := ParseDatePhraseWithPayday(requestText, now, loc, paydayDay)
 	if expected.Status == PhraseAmbiguous {
 		return false, "Frasa tanggal ambigu. Tanyakan tanggal pastinya ke user."
 	}
@@ -157,6 +193,17 @@ func CheckDateRange(args DateRange, requestText string, now time.Time, loc *time
 		return false, "from lebih besar dari to."
 	}
 	return true, ""
+}
+
+func matchedRange(r Range, loc *time.Location, label string) DatePhraseResult {
+	return DatePhraseResult{
+		Status: PhraseMatched,
+		Range: DateRange{
+			From: r.StartDate.In(loc).Format("2006-01-02"),
+			To:   r.EndDate.In(loc).AddDate(0, 0, -1).Format("2006-01-02"),
+		},
+		Label: label,
+	}
 }
 
 func startOfWeekMonday(today time.Time) time.Time {
