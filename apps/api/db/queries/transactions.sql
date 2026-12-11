@@ -130,3 +130,26 @@ WHERE al.user_id = sqlc.arg('user_id')
    AND al.after->>'category_id' = t.category_id::text
 ORDER BY al.created_at DESC
 LIMIT sqlc.arg('limit')::int;
+
+-- name: ListTransactionsForExport :many
+SELECT *
+FROM transactions
+WHERE user_id = sqlc.arg('user_id')
+  AND status = 'active'
+  AND (sqlc.narg('type')::text IS NULL OR type = sqlc.narg('type'))
+  AND (sqlc.narg('category_id')::uuid IS NULL OR category_id = sqlc.narg('category_id'))
+  AND (
+        sqlc.narg('account_id')::uuid IS NULL
+        OR account_id = sqlc.narg('account_id')
+        OR from_account_id = sqlc.narg('account_id')
+        OR to_account_id = sqlc.narg('account_id')
+      )
+  AND (sqlc.narg('from_ts')::timestamptz IS NULL OR occurred_at >= sqlc.narg('from_ts'))
+  AND (sqlc.narg('to_ts')::timestamptz IS NULL OR occurred_at < sqlc.narg('to_ts'))
+  AND (
+        sqlc.narg('q')::text IS NULL
+        OR description ILIKE '%' || sqlc.narg('q') || '%'
+        OR merchant_name ILIKE '%' || sqlc.narg('q') || '%'
+      )
+ORDER BY occurred_at DESC, id DESC
+LIMIT sqlc.arg('max_rows')::int;

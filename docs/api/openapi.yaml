@@ -441,6 +441,46 @@ paths:
                 additionalProperties: false
         '401': {$ref: '#/components/responses/Unauthorized'}
 
+  /api/v1/transactions/export:
+    get:
+      tags: [transactions]
+      summary: Ekspor transaksi per bulan atau siklus gajian ke CSV atau Excel (.xlsx)
+      parameters:
+        - name: format
+          in: query
+          description: Format berkas unduhan (`csv` atau `xlsx`, default `csv`)
+          schema: {type: string, enum: [csv, xlsx], default: csv}
+        - $ref: '#/components/parameters/Period'
+        - $ref: '#/components/parameters/TypeFilter'
+        - $ref: '#/components/parameters/CategoryId'
+        - name: accountId
+          in: query
+          schema: {type: string}
+        - name: q
+          in: query
+          schema: {type: string}
+        - name: from
+          in: query
+          schema: {type: string}
+        - name: to
+          in: query
+          schema: {type: string}
+      responses:
+        '200':
+          description: Berkas CSV atau Excel (.xlsx) siap unduh
+          headers:
+            Content-Disposition:
+              schema: {type: string}
+            X-Export-Row-Count:
+              schema: {type: string}
+          content:
+            text/csv:
+              schema: {type: string, format: binary}
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema: {type: string, format: binary}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+
   /api/v1/transactions/{id}:
     parameters:
       - $ref: '#/components/parameters/PathId'

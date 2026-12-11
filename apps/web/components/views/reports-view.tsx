@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { AlertTriangle, ArrowDownRight, ArrowUpRight, ChartNoAxesColumn } from "lucide-react";
+import { AlertTriangle, ArrowDownRight, ArrowUpRight, ChartNoAxesColumn, Download } from "lucide-react";
 
 import { api, useHasToken } from "@/lib/api";
 import { useApi } from "@/lib/use-api";
@@ -14,6 +14,7 @@ import {
   formatSignedIDR,
 } from "@/lib/format";
 import { PageHeader } from "@/components/ui/page-header";
+import { Button } from "@/components/ui/button";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { Alert, RetryButton, Skeleton } from "@/components/ui/feedback";
 import { Segmented, periodOptionsFor } from "@/components/ui/segmented";
@@ -21,14 +22,18 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Badge } from "@/components/ui/progress";
 import { BurnRateCard } from "@/components/finance/burn-rate-card";
 import { CashflowAlertBanner } from "@/components/finance/alerts-center-card";
+import { ExportExpensesSheet } from "@/components/finance/export-expenses-sheet";
 import { FinancialHealthCard } from "@/components/finance/financial-health-card";
 import { TransactionList } from "@/components/finance/transaction-row";
 
 export function ReportsView() {
   const [period, setPeriod] = useState("this_month");
+  const [exportOpen, setExportOpen] = useState(false);
 
   const summary = useApi(() => api.analytics.summary(period), `reports:summary:${period}`);
   const me = useApi(() => api.me.get(), "me", { staleTimeMs: 60_000 });
+  const accounts = useApi(() => api.accounts.list(), "accounts", { staleTimeMs: 60_000 });
+  const categories = useApi(() => api.categories.list(), "categories", { staleTimeMs: 60_000 });
   const cashFlow = useApi(
     () => api.analytics.cashFlow({ period, bucket: "day" }),
     `reports:cashflow:${period}`,
@@ -97,13 +102,23 @@ export function ReportsView() {
         title="Laporan"
         description="Pahami ke mana uang Anda pergi."
         action={
-          <Segmented
-            value={period}
-            onChange={setPeriod}
-            options={periodOptions}
-            size="sm"
-            className="max-lg:hidden"
-          />
+          <div className="flex items-center gap-2">
+            <Segmented
+              value={period}
+              onChange={setPeriod}
+              options={periodOptions}
+              size="sm"
+              className="max-lg:hidden"
+            />
+            <Button
+              variant="secondary"
+              size="sm"
+              icon={<Download className="size-4" aria-hidden />}
+              onClick={() => setExportOpen(true)}
+            >
+              Ekspor
+            </Button>
+          </div>
         }
       />
 
@@ -516,6 +531,16 @@ export function ReportsView() {
       ) : (
         <EmptyState icon={ChartNoAxesColumn} title="Belum ada laporan" description="Mulai catat transaksi lewat Asisten." action={<Link href="/assistant" className="text-sm font-semibold text-primary">Buka Asisten →</Link>} />
       )}
+
+      <ExportExpensesSheet
+        open={exportOpen}
+        onClose={() => setExportOpen(false)}
+        paydayDay={paydayDay}
+        initialPeriod={period}
+        defaultType="expense"
+        accounts={accounts.data ?? []}
+        categories={categories.data ?? []}
+      />
     </div>
   );
 }

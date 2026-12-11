@@ -238,6 +238,26 @@ export type SearchResult = {
 export type CreateTransactionPayload = Schema["CreateTransactionInput"];
 export type CreateTransactionResult = Schema["CreateTransactionResult"];
 
+export type TransactionExportFormat = "csv" | "xlsx";
+
+export type TransactionExportParams = {
+  format?: TransactionExportFormat;
+  period?: string;
+  type?: "" | "expense" | "income" | "transfer";
+  categoryId?: string;
+  accountId?: string;
+  q?: string;
+  from?: string;
+  to?: string;
+};
+
+export type TransactionExportResult = {
+  blob: Blob;
+  filename: string;
+  rowCount: number | null;
+  contentType: string;
+};
+
 // ---------------------------------------------------------------------------
 // Endpoints
 // ---------------------------------------------------------------------------
@@ -336,6 +356,91 @@ export const api = {
         body: { reason },
         idempotencyKey,
       }),
+    export: async (params: TransactionExportParams = {}): Promise<TransactionExportResult> => {
+      const format: TransactionExportFormat = params.format ?? "csv";
+      const token = getToken();
+      const headers: Record<string, string> = {
+        Accept:
+          format === "xlsx"
+            ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, application/json"
+            : "text/csv, application/json",
+      };
+      if (token) headers.Authorization = `Bearer ${token}`;
+
+      let response: Response;
+      try {
+        response = await fetch(
+          `${BASE_URL}/transactions/export${query({
+            format,
+            period: params.period,
+            type: params.type,
+            categoryId: params.categoryId,
+            accountId: params.accountId,
+            q: params.q,
+            from: params.from,
+            to: params.to,
+          })}`,
+          {
+            method: "GET",
+            headers,
+            cache: "no-store",
+          },
+        );
+      } catch {
+        throw new ApiError(
+          "Tidak bisa terhubung ke server. Periksa koneksi lalu coba lagi.",
+          0,
+          "NETWORK_ERROR",
+        );
+      }
+
+      if (!response.ok) {
+        if (response.status === 401) clearApiCache();
+        const text = await response.text();
+        let failure: {
+          error?: { code?: string; message?: string; details?: unknown; requestId?: string };
+        } | null = null;
+        if (text) {
+          try {
+            failure = JSON.parse(text);
+          } catch {
+            failure = null;
+          }
+        }
+        const err = failure?.error;
+        throw new ApiError(
+          err?.message ?? "Ekspor gagal. Silakan coba lagi.",
+          response.status,
+          err?.code ?? "INTERNAL",
+          err?.details,
+          err?.requestId,
+        );
+      }
+
+      const blob = await response.blob();
+      const disposition = response.headers.get("Content-Disposition") ?? "";
+      const quoted = disposition.match(/filename="([^"]+)"/i);
+      const bare = disposition.match(/filename=([^;\s]+)/i);
+      const scope =
+        params.type === "expense"
+          ? "pengeluaran"
+          : params.type === "income"
+            ? "pemasukan"
+            : params.type === "transfer"
+              ? "transfer"
+              : "transaksi";
+      const filename = quoted?.[1] ?? bare?.[1] ?? `fisca-${scope}.${format}`;
+
+      const rowHeader = response.headers.get("X-Export-Row-Count");
+      const parsedRows = rowHeader !== null ? Number.parseInt(rowHeader, 10) : Number.NaN;
+
+      return {
+        blob,
+        filename,
+        rowCount: Number.isFinite(parsedRows) ? parsedRows : null,
+        contentType: response.headers.get("Content-Type") ?? "",
+      };
+    },
   },
 
   analytics: {

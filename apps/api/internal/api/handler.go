@@ -44,6 +44,7 @@ func (h *Handler) Register(v1 *gin.RouterGroup) {
 	v1.POST("/transactions", h.createTransaction)
 	v1.GET("/transactions", h.listTransactions)
 	v1.GET("/transactions/search", h.searchTransactions)
+	v1.GET("/transactions/export", h.exportTransactions)
 	v1.GET("/transactions/:id", h.getTransaction)
 	v1.PATCH("/transactions/:id", h.updateTransaction)
 	v1.POST("/transactions/:id/void", h.voidTransaction)

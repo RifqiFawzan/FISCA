@@ -408,6 +408,59 @@ func TestContractMatchesLiveAPI(t *testing.T) {
 	call(http.MethodPatch, "/api/v1/transactions/{id}", "/api/v1/transactions/"+transactionID,
 		map[string]any{"version": 1, "description": "Contract kopi diubah"}, "", http.StatusOK)
 
+	// --- export (binary CSV + XLSX contract) ---------------------------------
+	exportItem, hasExport := doc.Paths["/api/v1/transactions/export"]
+	if !hasExport || exportItem.Get == nil {
+		t.Fatal("contract missing GET /api/v1/transactions/export")
+	}
+	exportResp, ok := exportItem.Get.response(doc, "200")
+	if !ok {
+		t.Fatal("contract missing 200 response for GET /api/v1/transactions/export")
+	}
+	for _, mt := range []string{"text/csv", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"} {
+		media, ok := exportResp.Content[mt]
+		if !ok {
+			t.Fatalf("GET /api/v1/transactions/export [200] missing media type %q", mt)
+		}
+		if media.Schema.Type != "string" || media.Schema.Format != "binary" {
+			t.Fatalf("GET /api/v1/transactions/export [%s] schema = (%s, %s), want (string, binary)", mt, media.Schema.Type, media.Schema.Format)
+		}
+	}
+	csvRec := rawRecorder(env, token, http.MethodGet, "/api/v1/transactions/export?period=this_month&type=expense&format=csv")
+	if csvRec.Code != http.StatusOK {
+		t.Fatalf("export csv status = %d, want 200 (body: %s)", csvRec.Code, csvRec.Body.String())
+	}
+	if !strings.Contains(csvRec.Header().Get("Content-Type"), "text/csv") {
+		t.Errorf("export csv Content-Type = %q", csvRec.Header().Get("Content-Type"))
+	}
+	if !strings.Contains(csvRec.Header().Get("Content-Disposition"), "attachment; filename=") {
+		t.Errorf("export csv Content-Disposition = %q", csvRec.Header().Get("Content-Disposition"))
+	}
+	if csvRec.Header().Get("X-Export-Row-Count") != "1" {
+		t.Errorf("export csv X-Export-Row-Count = %q, want 1", csvRec.Header().Get("X-Export-Row-Count"))
+	}
+	if !strings.Contains(csvRec.Body.String(), "Contract kopi diubah") {
+		t.Errorf("export csv body missing updated transaction")
+	}
+
+	xlsxRec := rawRecorder(env, token, http.MethodGet, "/api/v1/transactions/export?period=this_month&type=expense&format=xlsx")
+	if xlsxRec.Code != http.StatusOK {
+		t.Fatalf("export xlsx status = %d, want 200", xlsxRec.Code)
+	}
+	if !strings.Contains(xlsxRec.Header().Get("Content-Type"), "spreadsheetml.sheet") {
+		t.Errorf("export xlsx Content-Type = %q", xlsxRec.Header().Get("Content-Type"))
+	}
+	if !bytes.HasPrefix(xlsxRec.Body.Bytes(), []byte{'P', 'K', 0x03, 0x04}) {
+		t.Errorf("export xlsx body missing ZIP signature")
+	}
+
+	badExport := env.call(token, http.MethodGet, "/api/v1/transactions/export?format=pdf", nil, "")
+	if badExport.Status != http.StatusUnprocessableEntity {
+		t.Fatalf("export invalid format status = %d, want 422", badExport.Status)
+	}
+	validateStatus(t, doc, "/api/v1/transactions/export", http.MethodGet, badExport.Status, badExport.Body, collectErrorCodes)
+	exercised["get /api/v1/transactions/export"] = true
+
 	// --- analytics -----------------------------------------------------------
 	call(http.MethodGet, "/api/v1/analytics/dashboard", "/api/v1/analytics/dashboard?period=this_month", nil, "", http.StatusOK)
 	call(http.MethodGet, "/api/v1/analytics/financial-summary", "/api/v1/analytics/financial-summary?period=this_month", nil, "", http.StatusOK)
@@ -643,6 +696,14 @@ func rawCall(e *testEnv, token, method, path string, body io.Reader) response {
 	recorder := httptest.NewRecorder()
 	e.router.ServeHTTP(recorder, request)
 	return decode(recorder)
+}
+
+func rawRecorder(e *testEnv, token, method, path string) *httptest.ResponseRecorder {
+	request := httptest.NewRequest(method, path, nil)
+	request.Header.Set("Authorization", "Bearer "+token)
+	recorder := httptest.NewRecorder()
+	e.router.ServeHTTP(recorder, request)
+	return recorder
 }
 
 // multipartCall sends a multipart/form-data request through the real router.

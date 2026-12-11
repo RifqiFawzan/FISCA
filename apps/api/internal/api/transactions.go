@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"strconv"
 
 	"github.com/gin-gonic/gin"
 
@@ -111,6 +112,35 @@ func (h *Handler) searchTransactions(c *gin.Context) {
 		return
 	}
 	httpx.OKWithMeta(c, result, &httpx.Meta{RequestID: httpx.RequestID(c), NextCursor: result.Next})
+}
+
+func (h *Handler) exportTransactions(c *gin.Context) {
+	userID, ok := h.user(c)
+	if !ok {
+		return
+	}
+	q, ok := h.ensureUser(c, userID)
+	if !ok {
+		return
+	}
+	out, err := h.Svc.ExportTransactions(c.Request.Context(), q, userID, service.ExportTransactionsInput{
+		Format:     c.Query("format"),
+		Type:       c.Query("type"),
+		CategoryID: c.Query("categoryId"),
+		AccountID:  c.Query("accountId"),
+		Q:          c.Query("q"),
+		Period:     c.Query("period"),
+		From:       c.Query("from"),
+		To:         c.Query("to"),
+	})
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+	c.Header("Content-Disposition", `attachment; filename="`+out.Filename+`"`)
+	c.Header("X-Export-Row-Count", strconv.Itoa(out.RowCount))
+	c.Header("Cache-Control", "no-store")
+	c.Data(http.StatusOK, out.ContentType, out.Data)
 }
 
 func (h *Handler) getTransaction(c *gin.Context) {

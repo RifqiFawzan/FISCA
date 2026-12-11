@@ -718,6 +718,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/transactions/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Ekspor transaksi per bulan atau siklus gajian ke CSV atau Excel (.xlsx) */
+        get: {
+            parameters: {
+                query?: {
+                    /** @description Format berkas unduhan (`csv` atau `xlsx`, default `csv`) */
+                    format?: "csv" | "xlsx";
+                    /** @description `this_month`, `last_month`, `next_month`, `7d`, `30d`, `90d`, `1y`, `Nm`, `YYYY-MM`, `YYYY-MM-DD` */
+                    period?: components["parameters"]["Period"];
+                    type?: components["parameters"]["TypeFilter"];
+                    categoryId?: components["parameters"]["CategoryId"];
+                    accountId?: string;
+                    q?: string;
+                    from?: string;
+                    to?: string;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Berkas CSV atau Excel (.xlsx) siap unduh */
+                200: {
+                    headers: {
+                        "Content-Disposition"?: string;
+                        "X-Export-Row-Count"?: string;
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "text/csv": string;
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": string;
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                422: components["responses"]["ValidationError"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/transactions/{id}": {
         parameters: {
             query?: never;

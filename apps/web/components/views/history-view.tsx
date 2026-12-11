@@ -5,6 +5,7 @@ import Link from "next/link";
 import {
   ArrowDownLeft,
   ArrowUpRight,
+  Download,
   Plus,
   Search,
   SlidersHorizontal,
@@ -30,6 +31,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { TransactionList } from "@/components/finance/transaction-row";
 import { TransactionTable } from "@/components/finance/transaction-table";
 import { TransactionForm } from "@/components/finance/transaction-form";
+import { ExportExpensesSheet } from "@/components/finance/export-expenses-sheet";
 
 type TypeFilter = "" | "expense" | "income" | "transfer";
 
@@ -48,6 +50,7 @@ export function HistoryView() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [selected, setSelected] = useState<Transaction | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
   // >=1280px: inspector rail + desktop table; below: Sheet + list (DESIGN.md §5.3).
   const desktop = useIsDesktop();
 
@@ -126,9 +129,18 @@ export function HistoryView() {
         title="Riwayat"
         description="Cari, tinjau, dan kelola transaksi Anda."
         action={
-          <Button icon={<Plus className="size-4" aria-hidden />} onClick={() => setCreateOpen(true)}>
-            Catat transaksi
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="secondary"
+              icon={<Download className="size-4" aria-hidden />}
+              onClick={() => setExportOpen(true)}
+            >
+              Ekspor
+            </Button>
+            <Button icon={<Plus className="size-4" aria-hidden />} onClick={() => setCreateOpen(true)}>
+              Catat transaksi
+            </Button>
+          </div>
         }
       />
 
@@ -344,6 +356,16 @@ export function HistoryView() {
           }}
         />
       ) : null}
+
+      <ExportExpensesSheet
+        open={exportOpen}
+        onClose={() => setExportOpen(false)}
+        paydayDay={me.data?.paydayDay ?? 1}
+        initialPeriod={period}
+        defaultType={type}
+        accounts={accounts.data ?? []}
+        categories={categories.data ?? []}
+      />
     </div>
   );
 }

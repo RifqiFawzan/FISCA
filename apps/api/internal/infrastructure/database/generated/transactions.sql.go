@@ -240,6 +240,93 @@ func (q *Queries) ListTransactions(ctx context.Context, arg ListTransactionsPara
 	return items, nil
 }
 
+const listTransactionsForExport = `-- name: ListTransactionsForExport :many
+SELECT id, user_id, type, amount, currency, description, category_id, account_id, from_account_id, to_account_id, payment_method, merchant_name, occurred_at, notes, source, status, voided_at, void_reason, refund_of_id, version, created_at, updated_at
+FROM transactions
+WHERE user_id = $1
+  AND status = 'active'
+  AND ($2::text IS NULL OR type = $2)
+  AND ($3::uuid IS NULL OR category_id = $3)
+  AND (
+        $4::uuid IS NULL
+        OR account_id = $4
+        OR from_account_id = $4
+        OR to_account_id = $4
+      )
+  AND ($5::timestamptz IS NULL OR occurred_at >= $5)
+  AND ($6::timestamptz IS NULL OR occurred_at < $6)
+  AND (
+        $7::text IS NULL
+        OR description ILIKE '%' || $7 || '%'
+        OR merchant_name ILIKE '%' || $7 || '%'
+      )
+ORDER BY occurred_at DESC, id DESC
+LIMIT $8::int
+`
+
+type ListTransactionsForExportParams struct {
+	UserID     pgtype.UUID        `json:"user_id"`
+	Type       *string            `json:"type"`
+	CategoryID pgtype.UUID        `json:"category_id"`
+	AccountID  pgtype.UUID        `json:"account_id"`
+	FromTs     pgtype.Timestamptz `json:"from_ts"`
+	ToTs       pgtype.Timestamptz `json:"to_ts"`
+	Q          *string            `json:"q"`
+	MaxRows    int32              `json:"max_rows"`
+}
+
+func (q *Queries) ListTransactionsForExport(ctx context.Context, arg ListTransactionsForExportParams) ([]Transaction, error) {
+	rows, err := q.db.Query(ctx, listTransactionsForExport,
+		arg.UserID,
+		arg.Type,
+		arg.CategoryID,
+		arg.AccountID,
+		arg.FromTs,
+		arg.ToTs,
+		arg.Q,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Transaction{}
+	for rows.Next() {
+		var i Transaction
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.Type,
+			&i.Amount,
+			&i.Currency,
+			&i.Description,
+			&i.CategoryID,
+			&i.AccountID,
+			&i.FromAccountID,
+			&i.ToAccountID,
+			&i.PaymentMethod,
+			&i.MerchantName,
+			&i.OccurredAt,
+			&i.Notes,
+			&i.Source,
+			&i.Status,
+			&i.VoidedAt,
+			&i.VoidReason,
+			&i.RefundOfID,
+			&i.Version,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTransactionsWithAudit = `-- name: ListTransactionsWithAudit :many
 SELECT
     t.id, t.user_id, t.type, t.amount, t.currency, t.description, t.category_id, t.account_id, t.from_account_id, t.to_account_id, t.payment_method, t.merchant_name, t.occurred_at, t.notes, t.source, t.status, t.voided_at, t.void_reason, t.refund_of_id, t.version, t.created_at, t.updated_at,

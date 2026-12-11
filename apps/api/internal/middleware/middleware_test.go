@@ -203,3 +203,35 @@ func TestGzipMiddlewareCompressesJSONAndSkipsNoContent(t *testing.T) {
 		t.Fatalf("OPTIONS Content-Encoding = %q, want empty", got)
 	}
 }
+
+func TestCORSExposesExportHeaders(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(middleware.CORS([]string{"https://fisca-one.vercel.app"}))
+	r.GET("/export", func(c *gin.Context) {
+		c.Status(http.StatusOK)
+	})
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/export", nil)
+	req.Header.Set("Origin", "https://fisca-one.vercel.app")
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", w.Code)
+	}
+	expose := w.Header().Get("Access-Control-Expose-Headers")
+	for _, want := range []string{"Content-Disposition", "X-Export-Row-Count", "X-Request-Id"} {
+		if !strings.Contains(expose, want) {
+			t.Errorf("Access-Control-Expose-Headers = %q, missing %q", expose, want)
+		}
+	}
+
+	wDenied := httptest.NewRecorder()
+	reqDenied := httptest.NewRequest(http.MethodGet, "/export", nil)
+	reqDenied.Header.Set("Origin", "https://evil.example.com")
+	r.ServeHTTP(wDenied, reqDenied)
+	if got := wDenied.Header().Get("Access-Control-Expose-Headers"); got != "" {
+		t.Errorf("disallowed origin got Access-Control-Expose-Headers = %q, want empty", got)
+	}
+}
