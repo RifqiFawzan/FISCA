@@ -3,10 +3,12 @@
 import { useState, type FormEvent } from "react";
 import { api, errorMessage, type Subscription, type SubscriptionInput } from "@/lib/api";
 import { useApi } from "@/lib/use-api";
+import { formatIDR } from "@/lib/format";
 import { PageHeader } from "@/components/ui/page-header";
 import { Button } from "@/components/ui/button";
 import { Field, Input, Select, Textarea } from "@/components/ui/field";
 import { Alert } from "@/components/ui/feedback";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 
 const blank: SubscriptionInput = { name: "", amount: 0, dueDate: "", cycle: "monthly", notes: "" };
 const cycleLabel = { monthly: "Bulanan", yearly: "Tahunan", once: "Sekali" } as const;
@@ -29,7 +31,9 @@ export function SubscriptionsView() {
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const [deletingItem, setDeletingItem] = useState<Subscription | null>(null);
+  const [deletePending, setDeletePending] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   function edit(item: Subscription) {
     setForm({ name: item.name, amount: item.amount, dueDate: item.dueDate, cycle: item.cycle, notes: item.notes });
     setEditing(item.id); setError(null); setOpen(true);
@@ -40,10 +44,19 @@ export function SubscriptionsView() {
     try { if (editing) await api.subscriptions.update(editing, form); else await api.subscriptions.create(form); close(); items.reload(); }
     catch (err) { setError(errorMessage(err)); } finally { setPending(false); }
   }
-  async function remove(id: string) {
-    setPending(true); setError(null);
-    try { await api.subscriptions.remove(id); setConfirmDelete(null); items.reload(); }
-    catch (err) { setError(errorMessage(err)); } finally { setPending(false); }
+  async function confirmRemoveSubscription() {
+    if (!deletingItem) return;
+    setDeletePending(true);
+    setDeleteError(null);
+    try {
+      await api.subscriptions.remove(deletingItem.id);
+      setDeletingItem(null);
+      items.reload();
+    } catch (err) {
+      setDeleteError(errorMessage(err));
+    } finally {
+      setDeletePending(false);
+    }
   }
   return (
     <main className="mx-auto max-w-5xl space-y-6 px-4 py-6 sm:px-8 sm:py-8">
@@ -65,11 +78,39 @@ export function SubscriptionsView() {
       {items.error && <Alert tone="error" title="Langganan tidak dapat dimuat">{items.error} <button className="underline" onClick={items.reload}>Coba lagi</button></Alert>}
       {items.data?.length === 0 && <div className="rounded-xl border border-line bg-surface p-6"><p>Belum ada langganan.</p><p className="mt-1 text-sm text-muted">Tambahkan layanan untuk melihat tanggal tagihannya.</p></div>}
       <ul className="space-y-3">{items.data?.map((item) => <li key={item.id} className="rounded-xl border border-line bg-surface p-5">
-        <div className="flex flex-wrap items-start justify-between gap-3"><div><h2 className="font-semibold">{item.name}</h2><p className="mt-1 text-sm text-muted">{cycleLabel[item.cycle]} · {new Intl.DateTimeFormat("id-ID", { dateStyle: "long", timeZone: "UTC" }).format(new Date(`${item.dueDate}T00:00:00Z`))}</p></div><p className="financial font-semibold">{new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 }).format(item.amount)}</p></div>
+        <div className="flex flex-wrap items-start justify-between gap-3"><div><h2 className="font-semibold">{item.name}</h2><p className="mt-1 text-sm text-muted">{cycleLabel[item.cycle]} · {new Intl.DateTimeFormat("id-ID", { dateStyle: "long", timeZone: "UTC" }).format(new Date(`${item.dueDate}T00:00:00Z`))}</p></div><p className="financial font-semibold">{formatIDR(item.amount)}</p></div>
         <p className={`mt-3 text-sm font-medium ${daysUntil(item.dueDate) <= 7 ? "text-warning" : "text-muted"}`}>{dueLabel(item.dueDate)}</p>
         {item.notes && <p className="mt-2 whitespace-pre-wrap text-sm text-muted">{item.notes}</p>}
-        <div className="mt-3 flex flex-wrap gap-2"><Button variant="secondary" size="sm" onClick={() => edit(item)}>Ubah</Button>{confirmDelete === item.id ? <><Button variant="danger" size="sm" loading={pending} onClick={() => remove(item.id)}>Ya, hapus</Button><Button variant="ghost" size="sm" onClick={() => setConfirmDelete(null)}>Batal</Button></> : <Button variant="ghost" size="sm" onClick={() => setConfirmDelete(item.id)}>Hapus</Button>}</div>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <Button variant="secondary" size="sm" onClick={() => edit(item)}>Ubah</Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              setDeleteError(null);
+              setDeletingItem(item);
+            }}
+          >
+            Hapus
+          </Button>
+        </div>
       </li>)}</ul>
+      <ConfirmDialog
+        open={deletingItem !== null}
+        onClose={() => setDeletingItem(null)}
+        onConfirm={confirmRemoveSubscription}
+        pending={deletePending}
+        error={deleteError}
+        title="Hapus langganan ini?"
+        description="Jadwal pengingat tagihan untuk layanan ini akan dihapus permanen. Transaksi yang sudah tercatat tidak berubah."
+        itemName={deletingItem?.name}
+        itemMeta={
+          deletingItem
+            ? `${formatIDR(deletingItem.amount)} · ${cycleLabel[deletingItem.cycle]}`
+            : undefined
+        }
+        confirmLabel="Ya, hapus langganan"
+      />
     </main>
   );
 }

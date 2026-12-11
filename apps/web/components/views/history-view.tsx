@@ -27,6 +27,7 @@ import { Input, Field, Select } from "@/components/ui/field";
 import { Segmented, periodOptionsFor } from "@/components/ui/segmented";
 import { KpiCard } from "@/components/ui/kpi-card";
 import { Sheet } from "@/components/ui/sheet";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { EmptyState } from "@/components/ui/empty-state";
 import { TransactionList } from "@/components/finance/transaction-row";
 import { TransactionTable } from "@/components/finance/transaction-table";
@@ -402,6 +403,7 @@ function DetailPanel({
   const [categoryId, setCategoryId] = useState(current.categoryId ?? "");
   const [reason, setReason] = useState("");
   const [voiding, setVoiding] = useState(false);
+  const [confirmVoidOpen, setConfirmVoidOpen] = useState(false);
 
   async function saveEdit() {
     const value = Number(amount);
@@ -422,7 +424,10 @@ function DetailPanel({
 
   async function voidTransaction() {
     const result = await action.run(() => api.transactions.void(current.id, reason.trim() || "Dibatalkan"));
-    if (result) onChanged();
+    if (result) {
+      setConfirmVoidOpen(false);
+      onChanged();
+    }
   }
 
   return (
@@ -523,10 +528,24 @@ function DetailPanel({
             </p>
             <div className="flex gap-2">
               <Button variant="ghost" onClick={() => setVoiding(false)}>Batal</Button>
-              <Button variant="danger" loading={action.pending} onClick={voidTransaction} className="flex-1">
+              <Button variant="danger" loading={action.pending} onClick={() => setConfirmVoidOpen(true)} className="flex-1">
                 Batalkan transaksi
               </Button>
             </div>
+            <ConfirmDialog
+              open={confirmVoidOpen}
+              onClose={() => {
+                if (!action.pending) setConfirmVoidOpen(false);
+              }}
+              onConfirm={voidTransaction}
+              pending={action.pending}
+              error={action.error}
+              title="Yakin batalkan transaksi ini?"
+              description="Status transaksi akan berubah menjadi dibatalkan, saldo akun otomatis diperbarui, dan pembatalan tidak dapat diurungkan."
+              itemName={current.description}
+              itemMeta={`${formatIDR(current.amount)} · Alasan: ${reason.trim() || "Dibatalkan"}`}
+              confirmLabel="Ya, batalkan transaksi"
+            />
           </div>
         ) : (
           <div className="flex flex-wrap gap-2">

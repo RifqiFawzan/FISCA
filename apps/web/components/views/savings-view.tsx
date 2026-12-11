@@ -5,6 +5,7 @@ import { PiggyBank, Plus, Target } from "lucide-react";
 
 import {
   api,
+  errorMessage,
   type PurchaseAdvisor,
   type SavingsGoal,
 } from "@/lib/api";
@@ -18,6 +19,7 @@ import { Field, Input, Select } from "@/components/ui/field";
 import { Badge, Progress, toneForPercent } from "@/components/ui/progress";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Sheet } from "@/components/ui/sheet";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import type { Account } from "@/lib/api";
 
 const STATUS_META: Record<string, { label: string; tone: "primary" | "warning" | "danger" | "income" }> = {
@@ -42,11 +44,13 @@ function localDate(daysFromNow: number): string {
 export function SavingsView() {
   const goals = useApi(() => api.savings.list(), "savings-goals");
   const accounts = useApi(() => api.accounts.list(), "accounts");
-  const action = useAction();
   const advisorAction = useAction();
 
   const [sheetOpen, setSheetOpen] = useState(false);
   const [editing, setEditing] = useState<SavingsGoal | null>(null);
+  const [archivingGoal, setArchivingGoal] = useState<SavingsGoal | null>(null);
+  const [archivePending, setArchivePending] = useState(false);
+  const [archiveError, setArchiveError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   const [priceRaw, setPriceRaw] = useState("");
@@ -63,10 +67,19 @@ export function SavingsView() {
     setSheetOpen(true);
   }
 
-  async function archive(goal: SavingsGoal) {
-    const result = await action.run(() => api.savings.archive(goal.id), `Target "${goal.name}" diarsipkan.`);
-    if (result) {
+  async function confirmArchiveGoal() {
+    if (!archivingGoal) return;
+    setArchivePending(true);
+    setArchiveError(null);
+    try {
+      await api.savings.archive(archivingGoal.id);
+      setNotice(`Target "${archivingGoal.name}" diarsipkan.`);
+      setArchivingGoal(null);
       goals.reload();
+    } catch (err) {
+      setArchiveError(errorMessage(err));
+    } finally {
+      setArchivePending(false);
     }
   }
 
@@ -102,7 +115,6 @@ export function SavingsView() {
       />
 
       {notice ? <Alert tone="success">{notice}</Alert> : null}
-      {action.error ? <Alert tone="error">{action.error}</Alert> : null}
 
       {goals.data ? (
         <div className="hidden gap-4 xl:grid xl:grid-cols-4">
@@ -307,8 +319,11 @@ export function SavingsView() {
                         <Button
                           size="sm"
                           variant="ghost"
-                          onClick={() => archive(goal)}
-                          loading={action.pending}
+                          disabled={archivePending}
+                          onClick={() => {
+                            setArchiveError(null);
+                            setArchivingGoal(goal);
+                          }}
                         >
                           Arsipkan
                         </Button>
@@ -339,6 +354,23 @@ export function SavingsView() {
           }}
         />
       ) : null}
+
+      <ConfirmDialog
+        open={archivingGoal !== null}
+        onClose={() => setArchivingGoal(null)}
+        onConfirm={confirmArchiveGoal}
+        pending={archivePending}
+        error={archiveError}
+        title="Arsipkan target tabungan?"
+        description="Target ini akan dihapus dari daftar target aktif. Saldo uang di akun yang tertaut tidak berkurang atau berubah."
+        itemName={archivingGoal?.name}
+        itemMeta={
+          archivingGoal
+            ? `Terkumpul ${formatIDR(archivingGoal.saved)} dari ${formatIDR(archivingGoal.targetAmount)}`
+            : undefined
+        }
+        confirmLabel="Ya, arsipkan"
+      />
     </div>
   );
 }

@@ -22,6 +22,7 @@ import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Alert, Spinner } from "@/components/ui/feedback";
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { cn } from "@/lib/cn";
 import { AssistantCardView } from "@/components/assistant/assistant-card";
 import { RichReply } from "@/components/assistant/rich-reply";
@@ -53,6 +54,9 @@ export function AssistantView() {
   const [recording, setRecording] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [deletingConversation, setDeletingConversation] = useState<Conversation | null>(null);
+  const [deletingPending, setDeletingPending] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   // Pesan yang sedang "di-stream" (penyajian kata demi kata dari balasan yang
   // sudah lengkap dari server — lihat design-refs/motion-streaming-reply.html).
   const [streamId, setStreamId] = useState<string | null>(null);
@@ -133,13 +137,19 @@ export function AssistantView() {
     }
   }
 
-  async function removeConversation(conversation: Conversation) {
+  async function confirmRemoveConversation() {
+    if (!deletingConversation) return;
+    setDeletingPending(true);
+    setDeleteError(null);
     try {
-      await api.assistant.deleteConversation(conversation.id);
-      if (activeId === conversation.id) setActiveId(null);
+      await api.assistant.deleteConversation(deletingConversation.id);
+      if (activeId === deletingConversation.id) setActiveId(null);
+      setDeletingConversation(null);
       conversations.reload();
     } catch (err) {
-      setError(errorMessage(err));
+      setDeleteError(errorMessage(err));
+    } finally {
+      setDeletingPending(false);
     }
   }
 
@@ -233,7 +243,10 @@ export function AssistantView() {
                     <button
                       type="button"
                       aria-label={`Hapus ${conversation.title ?? "percakapan"}`}
-                      onClick={() => removeConversation(conversation)}
+                      onClick={() => {
+                        setDeleteError(null);
+                        setDeletingConversation(conversation);
+                      }}
                       className="grid size-11 shrink-0 place-items-center rounded-md text-muted-dim opacity-100 transition-opacity hover:bg-danger/10 hover:text-danger focus:opacity-100 lg:opacity-0 lg:group-hover:opacity-100"
                     >
                       <Trash2 className="size-3.5" aria-hidden />
@@ -392,6 +405,22 @@ export function AssistantView() {
           </div>
         </main>
       </div>
+      <ConfirmDialog
+        open={deletingConversation !== null}
+        onClose={() => setDeletingConversation(null)}
+        onConfirm={confirmRemoveConversation}
+        pending={deletingPending}
+        error={deleteError}
+        title="Hapus percakapan ini?"
+        description="Seluruh isi percakapan ini akan dihapus permanen dan tidak bisa dikembalikan. Transaksi yang sudah tercatat tetap tersimpan."
+        itemName={deletingConversation?.title ?? "Percakapan"}
+        itemMeta={
+          deletingConversation
+            ? `Terakhir aktif ${relativeTime(deletingConversation.lastMessageAt)}`
+            : undefined
+        }
+        confirmLabel="Ya, hapus percakapan"
+      />
     </div>
   );
 }

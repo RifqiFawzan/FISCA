@@ -21,6 +21,7 @@ import {
 } from "@/components/ui/progress";
 import { Alert } from "@/components/ui/feedback";
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { useAction } from "@/lib/use-api";
 import { TransactionList } from "@/components/finance/transaction-row";
 
@@ -38,6 +39,7 @@ export function AssistantCardView({
   const [payingId, setPayingId] = useState<string | null>(null);
   const [paidIds, setPaidIds] = useState<Record<string, string>>({});
   const [payError, setPayError] = useState<string | null>(null);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const trend = card.trend ?? [];
 
   async function settleInvoice(inv: Invoice) {
@@ -77,12 +79,13 @@ export function AssistantCardView({
   // di komponen ini. Tanpa konfirmasi tombol ini, tidak ada baris yang berubah.
   // Argumen kedua run() wajib: tanpa pesan, useAction tidak pernah mengisi
   // `success` dan status sukses tak pernah tampil.
-  async function removeTransaction() {
-    if (!card.transaction) return;
-    await remove.run(
+  async function removeTransaction(): Promise<boolean> {
+    if (!card.transaction) return false;
+    const res = await remove.run(
       () => api.transactions.void(card.transaction!.id, "Dihapus lewat asisten"),
       "Transaksi dibatalkan.",
     );
+    return Boolean(res);
   }
 
   // Koreksi juga menunggu tombol ini: backend hanya menyiapkan kartu, jadi
@@ -525,10 +528,27 @@ export function AssistantCardView({
               icon={<Trash2 className="size-3.5" aria-hidden />}
               loading={remove.pending}
               disabled={Boolean(remove.success)}
-              onClick={removeTransaction}
+              onClick={() => setConfirmDeleteOpen(true)}
             >
               Hapus transaksi
             </Button>
+            <ConfirmDialog
+              open={confirmDeleteOpen}
+              onClose={() => {
+                if (!remove.pending) setConfirmDeleteOpen(false);
+              }}
+              onConfirm={async () => {
+                const ok = await removeTransaction();
+                if (ok) setConfirmDeleteOpen(false);
+              }}
+              pending={remove.pending}
+              error={remove.error}
+              title="Batalkan transaksi ini?"
+              description="Status transaksi akan diubah menjadi dibatalkan dan saldo akun otomatis disesuaikan. Baris tetap tercatat di riwayat audit."
+              itemName={card.transaction.description}
+              itemMeta={formatIDR(card.transaction.amount)}
+              confirmLabel="Ya, batalkan transaksi"
+            />
           </div>
         ) : null}
 

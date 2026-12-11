@@ -13,6 +13,7 @@ import {
 
 import {
   api,
+  errorMessage,
   useHasToken,
   type Account,
   type Category,
@@ -36,6 +37,7 @@ import { Badge } from "@/components/ui/progress";
 import { Segmented } from "@/components/ui/segmented";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Sheet } from "@/components/ui/sheet";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 
 type StatusFilter = "all" | "unpaid" | "overdue" | "paid";
 type DirectionFilter = "all" | "payable" | "receivable";
@@ -84,13 +86,15 @@ export function InvoicesView() {
   const [sheetOpen, setSheetOpen] = useState(false);
   const [editing, setEditing] = useState<Invoice | null>(null);
   const [paying, setPaying] = useState<Invoice | null>(null);
+  const [archiving, setArchiving] = useState<Invoice | null>(null);
+  const [archivePending, setArchivePending] = useState(false);
+  const [archiveError, setArchiveError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   const isDesktop = useIsDesktop(1280);
   const invoices = useApi(() => api.invoices.list({ limit: 100 }), "invoices:all");
   const accounts = useApi(() => api.accounts.list(), "accounts");
   const categories = useApi(() => api.categories.list(), "categories");
-  const action = useAction();
 
   const authed = useHasToken();
 
@@ -154,14 +158,19 @@ export function InvoicesView() {
     setSheetOpen(true);
   }
 
-  async function archiveInvoice(inv: Invoice) {
-    const ok = await action.run(
-      () => api.invoices.archive(inv.id),
-      `Invoice "${inv.description}" diarsipkan.`,
-    );
-    if (ok) {
-      setNotice(`Invoice "${inv.description}" diarsipkan.`);
+  async function confirmArchiveInvoice() {
+    if (!archiving) return;
+    setArchivePending(true);
+    setArchiveError(null);
+    try {
+      await api.invoices.archive(archiving.id);
+      setNotice(`Invoice "${archiving.description}" diarsipkan.`);
+      setArchiving(null);
       invoices.reload();
+    } catch (err) {
+      setArchiveError(errorMessage(err));
+    } finally {
+      setArchivePending(false);
     }
   }
 
@@ -182,7 +191,6 @@ export function InvoicesView() {
       <Link href="/subscriptions" className="inline-flex min-h-11 items-center text-sm font-semibold text-primary underline underline-offset-4">Kelola langganan AI dan layanan lainnya</Link>
 
       {notice ? <Alert tone="success">{notice}</Alert> : null}
-      {action.error ? <Alert tone="error">{action.error}</Alert> : null}
 
       {invoices.data ? (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -367,8 +375,11 @@ export function InvoicesView() {
                           <Button
                             size="sm"
                             variant="ghost"
-                            disabled={action.pending}
-                            onClick={() => archiveInvoice(inv)}
+                            disabled={archivePending}
+                            onClick={() => {
+                              setArchiveError(null);
+                              setArchiving(inv);
+                            }}
                           >
                             Arsipkan
                           </Button>
@@ -443,8 +454,11 @@ export function InvoicesView() {
                     <Button
                       size="sm"
                       variant="ghost"
-                      disabled={action.pending}
-                      onClick={() => archiveInvoice(inv)}
+                      disabled={archivePending}
+                      onClick={() => {
+                        setArchiveError(null);
+                        setArchiving(inv);
+                      }}
                     >
                       Arsipkan
                     </Button>
@@ -486,6 +500,23 @@ export function InvoicesView() {
           }}
         />
       ) : null}
+
+      <ConfirmDialog
+        open={archiving !== null}
+        onClose={() => setArchiving(null)}
+        onConfirm={confirmArchiveInvoice}
+        pending={archivePending}
+        error={archiveError}
+        title="Arsipkan invoice ini?"
+        description="Invoice akan disembunyikan dari daftar aktif Tagihan & Invoice. Transaksi pelunasan yang sudah tercatat tidak ikut berubah."
+        itemName={archiving ? `${archiving.counterparty} (${archiving.description})` : undefined}
+        itemMeta={
+          archiving
+            ? `${directionLabel(archiving.direction)} · ${formatIDR(archiving.amount)}`
+            : undefined
+        }
+        confirmLabel="Ya, arsipkan"
+      />
     </div>
   );
 }

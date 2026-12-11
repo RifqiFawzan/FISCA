@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Bell, Globe, LogOut, Plus, Tag, Trash2, UserRound, Wallet } from "lucide-react";
 
-import { api, type User } from "@/lib/api";
+import { api, errorMessage, type Account, type Category, type User } from "@/lib/api";
 import { signOut } from "@/lib/session";
 import { useAction, useApi } from "@/lib/use-api";
 import { formatIDR, formatDayMonthYear } from "@/lib/format";
@@ -20,6 +20,7 @@ import { Alert, RetryButton, Skeleton } from "@/components/ui/feedback";
 import { Field, Input, Select } from "@/components/ui/field";
 import { Badge } from "@/components/ui/progress";
 import { Sheet } from "@/components/ui/sheet";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 
 export function ProfileView() {
   const state = useApi(
@@ -39,22 +40,40 @@ export function ProfileView() {
   const [accountOpen, setAccountOpen] = useState(false);
   const [categoryOpen, setCategoryOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [confirmTarget, setConfirmTarget] = useState<
+    { kind: "account"; item: Account } | { kind: "category"; item: Category } | null
+  >(null);
+  const [confirmPending, setConfirmPending] = useState(false);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const data = state.data;
 
-  async function archiveAccount(id: string) {
-    const result = await action.run(() => api.accounts.archive(id), "Akun diarsipkan.");
-    if (result) state.reload();
-  }
-
   async function setDefault(id: string) {
+    setNotice(null);
     const result = await action.run(() => api.accounts.setDefault(id), "Akun utama diperbarui.");
     if (result) state.reload();
   }
 
-  async function archiveCategory(id: string) {
-    const result = await action.run(() => api.categories.archive(id), "Kategori diarsipkan.");
-    if (result) state.reload();
+  async function confirmArchive() {
+    if (!confirmTarget) return;
+    setConfirmPending(true);
+    setConfirmError(null);
+    try {
+      if (confirmTarget.kind === "account") {
+        await api.accounts.archive(confirmTarget.item.id);
+        setNotice(`Akun "${confirmTarget.item.name}" diarsipkan.`);
+      } else {
+        await api.categories.archive(confirmTarget.item.id);
+        setNotice(`Kategori "${confirmTarget.item.name}" diarsipkan.`);
+      }
+      setConfirmTarget(null);
+      state.reload();
+    } catch (err) {
+      setConfirmError(errorMessage(err));
+    } finally {
+      setConfirmPending(false);
+    }
   }
 
   return (
@@ -62,7 +81,7 @@ export function ProfileView() {
       <PageHeader title="Profil & Pengaturan" description="Kelola identitas, akun, kategori, dan akses API." />
 
       {action.error ? <Alert tone="error">{action.error}</Alert> : null}
-      {action.success ? <Alert tone="success">{action.success}</Alert> : null}
+      {notice ?? action.success ? <Alert tone="success">{notice ?? action.success}</Alert> : null}
 
       {state.loading && !data ? (
         <div className="space-y-4">
@@ -247,7 +266,10 @@ export function ProfileView() {
                               className="min-w-11"
                               aria-label={`Arsipkan ${account.name}`}
                               icon={<Trash2 className="size-3.5" aria-hidden />}
-                              onClick={() => archiveAccount(account.id)}
+                              onClick={() => {
+                                setConfirmError(null);
+                                setConfirmTarget({ kind: "account", item: account });
+                              }}
                             />
                           </div>
                         </div>
@@ -292,7 +314,10 @@ export function ProfileView() {
                           className="min-w-11"
                           aria-label={`Arsipkan ${category.name}`}
                           icon={<Trash2 className="size-3.5" aria-hidden />}
-                          onClick={() => archiveCategory(category.id)}
+                          onClick={() => {
+                            setConfirmError(null);
+                            setConfirmTarget({ kind: "category", item: category });
+                          }}
                         />
                       ) : null}
                     </li>
@@ -334,6 +359,30 @@ export function ProfileView() {
           setProfileOpen(false);
           state.reload();
         }}
+      />
+      <ConfirmDialog
+        open={confirmTarget !== null}
+        onClose={() => setConfirmTarget(null)}
+        onConfirm={confirmArchive}
+        pending={confirmPending}
+        error={confirmError}
+        title={confirmTarget?.kind === "account" ? "Arsipkan akun ini?" : "Arsipkan kategori ini?"}
+        description={
+          confirmTarget?.kind === "account"
+            ? "Akun tidak lagi muncul di daftar aktif dan pilihan transaksi baru. Transaksi lama tetap tersimpan di riwayat."
+            : "Kategori tidak lagi muncul saat mencatat transaksi baru. Riwayat transaksi lama tetap tersimpan."
+        }
+        itemName={confirmTarget?.item.name}
+        itemMeta={
+          confirmTarget?.kind === "account"
+            ? `Saldo ${formatIDR(confirmTarget.item.balance)} · ${confirmTarget.item.type}`
+            : confirmTarget?.kind === "category"
+              ? confirmTarget.item.kind === "income"
+                ? "Kategori pemasukan"
+                : "Kategori pengeluaran"
+              : undefined
+        }
+        confirmLabel="Ya, arsipkan"
       />
     </div>
   );
