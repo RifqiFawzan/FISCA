@@ -20,6 +20,7 @@ import { Segmented, periodOptionsFor } from "@/components/ui/segmented";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Badge } from "@/components/ui/progress";
 import { BurnRateCard } from "@/components/finance/burn-rate-card";
+import { CashflowAlertBanner } from "@/components/finance/alerts-center-card";
 import { FinancialHealthCard } from "@/components/finance/financial-health-card";
 import { TransactionList } from "@/components/finance/transaction-row";
 
@@ -40,6 +41,9 @@ export function ReportsView() {
     staleTimeMs: 30_000,
   });
   const health = useApi(() => api.analytics.financialHealth(), "analytics:financial-health", {
+    staleTimeMs: 30_000,
+  });
+  const alerts = useApi(() => api.analytics.alerts(), "analytics:alerts", {
     staleTimeMs: 30_000,
   });
   const largest = useApi(
@@ -169,7 +173,19 @@ export function ReportsView() {
             </Card>
           </div>
 
-          {sumData.burnRate ? <BurnRateCard data={sumData.burnRate} /> : null}
+          <CashflowAlertBanner
+            data={alerts.data}
+            error={alerts.error}
+            onRetry={alerts.reload}
+          />
+
+          {sumData.burnRate ? (
+            <BurnRateCard
+              id="burn-rate"
+              className="scroll-mt-6"
+              data={sumData.burnRate}
+            />
+          ) : null}
 
           <FinancialHealthCard
             id="kesehatan-keuangan"

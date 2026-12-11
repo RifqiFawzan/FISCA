@@ -13,15 +13,19 @@ import (
 
 // UserDTO is the profile returned by GET /me.
 type UserDTO struct {
-	ID           string  `json:"id"`
-	Email        string  `json:"email"`
-	DisplayName  string  `json:"displayName"`
-	Timezone     string  `json:"timezone"`
-	Locale       string  `json:"locale"`
-	BaseCurrency string  `json:"baseCurrency"`
-	PaydayDay    int32   `json:"paydayDay"`
-	OnboardedAt  *string `json:"onboardedAt"`
-	CreatedAt    string  `json:"createdAt"`
+	ID                   string  `json:"id"`
+	Email                string  `json:"email"`
+	DisplayName          string  `json:"displayName"`
+	Timezone             string  `json:"timezone"`
+	Locale               string  `json:"locale"`
+	BaseCurrency         string  `json:"baseCurrency"`
+	PaydayDay            int32   `json:"paydayDay"`
+	DailyReminderEnabled bool    `json:"dailyReminderEnabled"`
+	DailyReminderHour    int32   `json:"dailyReminderHour"`
+	BillReminderDays     int32   `json:"billReminderDays"`
+	CashflowAlertEnabled bool    `json:"cashflowAlertEnabled"`
+	OnboardedAt          *string `json:"onboardedAt"`
+	CreatedAt            string  `json:"createdAt"`
 }
 
 // AccountDTO includes the ledger-derived balance (never stored).
@@ -167,15 +171,19 @@ type Warning struct {
 
 func userDTO(u generated.User) UserDTO {
 	return UserDTO{
-		ID:           uuidString(u.ID),
-		Email:        u.Email,
-		DisplayName:  u.DisplayName,
-		Timezone:     u.Timezone,
-		Locale:       u.Locale,
-		BaseCurrency: u.BaseCurrency,
-		PaydayDay:    int32(period.NormalizePayday(int(u.PaydayDay))),
-		OnboardedAt:  timePtr(u.OnboardedAt),
-		CreatedAt:    timestamp(u.CreatedAt).Format(time.RFC3339),
+		ID:                   uuidString(u.ID),
+		Email:                u.Email,
+		DisplayName:          u.DisplayName,
+		Timezone:             u.Timezone,
+		Locale:               u.Locale,
+		BaseCurrency:         u.BaseCurrency,
+		PaydayDay:            int32(period.NormalizePayday(int(u.PaydayDay))),
+		DailyReminderEnabled: u.DailyReminderEnabled,
+		DailyReminderHour:    int32(normalizeReminderHour(int(u.DailyReminderHour))),
+		BillReminderDays:     int32(normalizeBillReminderDays(int(u.BillReminderDays))),
+		CashflowAlertEnabled: u.CashflowAlertEnabled,
+		OnboardedAt:          timePtr(u.OnboardedAt),
+		CreatedAt:            timestamp(u.CreatedAt).Format(time.RFC3339),
 	}
 }
 

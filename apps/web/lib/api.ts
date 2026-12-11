@@ -184,6 +184,11 @@ export type EmergencyFundMetric = Schema["EmergencyFundMetric"];
 export type DebtRatioMetric = Schema["DebtRatioMetric"];
 export type SavingsRateMetric = Schema["SavingsRateMetric"];
 export type FinancialHealth = Schema["FinancialHealth"];
+export type AlertItem = Schema["AlertItem"];
+export type DailyLoggingStatus = Schema["DailyLoggingStatus"];
+export type DebtReminderSummary = Schema["DebtReminderSummary"];
+export type CashflowAlertSummary = Schema["CashflowAlertSummary"];
+export type AlertsSummary = Schema["AlertsSummary"];
 export type InvoiceDirection = Schema["InvoiceDirection"];
 export type InvoiceStatus = Schema["InvoiceStatus"];
 export type Invoice = Schema["Invoice"];
@@ -254,6 +259,10 @@ export const api = {
       timezone?: string;
       locale?: string;
       paydayDay?: number;
+      dailyReminderEnabled?: boolean;
+      dailyReminderHour?: number;
+      billReminderDays?: number;
+      cashflowAlertEnabled?: boolean;
       completeOnboarding?: boolean;
     }) => request<User>("/me", { method: "PATCH", body }),
   },
@@ -344,6 +353,7 @@ export const api = {
       request<CashFlow>(`/analytics/cash-flow${query(params)}`),
     cashFlowForecast: () => request<CashFlowForecast>("/analytics/cash-flow-forecast"),
     financialHealth: () => request<FinancialHealth>("/analytics/financial-health"),
+    alerts: () => request<AlertsSummary>("/analytics/alerts"),
   },
 
   invoices: {

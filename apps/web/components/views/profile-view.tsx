@@ -2,12 +2,17 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { Globe, LogOut, Plus, Tag, Trash2, UserRound, Wallet } from "lucide-react";
+import { Bell, Globe, LogOut, Plus, Tag, Trash2, UserRound, Wallet } from "lucide-react";
 
-import { api } from "@/lib/api";
+import { api, type User } from "@/lib/api";
 import { signOut } from "@/lib/session";
 import { useAction, useApi } from "@/lib/use-api";
 import { formatIDR, formatDayMonthYear } from "@/lib/format";
+import {
+  requestBrowserNotificationPermission,
+  sendTestBrowserNotification,
+  useBrowserNotificationPermission,
+} from "@/components/finance/alerts-center-card";
 import { PageHeader } from "@/components/ui/page-header";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -26,6 +31,9 @@ export function ProfileView() {
       ]).then(([me, accounts, categories]) => ({ me, accounts, categories })),
     "profile:main",
   );
+  const alerts = useApi(() => api.analytics.alerts(), "analytics:alerts", {
+    staleTimeMs: 30_000,
+  });
   const action = useAction();
   const router = useRouter();
   const [accountOpen, setAccountOpen] = useState(false);
@@ -149,6 +157,33 @@ export function ProfileView() {
                     <dd className="font-semibold">{data.me.timezone}</dd>
                   </div>
                 </dl>
+              </CardBody>
+            </Card>
+
+            <Card id="pengingat" className="scroll-mt-6">
+              <CardHeader
+                title="Pengingat & Notifikasi"
+                description="Atur pengingat catat harian, jatuh tempo tagihan, dan alert cashflow."
+                icon={<Bell className="size-5" aria-hidden />}
+              />
+              <CardBody>
+                <ReminderSettingsForm
+                  key={`${data.me.id}:${data.me.dailyReminderEnabled}:${data.me.dailyReminderHour}:${data.me.billReminderDays}:${data.me.cashflowAlertEnabled}`}
+                  me={data.me}
+                  dailyStatus={
+                    alerts.data
+                      ? alerts.data.dailyLogging.loggedToday
+                        ? `Sudah tercatat ${alerts.data.dailyLogging.todayCount}x hari ini`
+                        : alerts.data.dailyLogging.daysSinceLastLog !== null
+                          ? `Terakhir catat ${alerts.data.dailyLogging.daysSinceLastLog} hari lalu`
+                          : "Belum ada transaksi tercatat"
+                      : undefined
+                  }
+                  onSaved={() => {
+                    state.reload();
+                    alerts.reload();
+                  }}
+                />
               </CardBody>
             </Card>
           </div>
@@ -470,5 +505,171 @@ function EditProfileSheet({
         </Button>
       </form>
     </Sheet>
+  );
+}
+
+function ReminderSettingsForm({
+  me,
+  dailyStatus,
+  onSaved,
+}: {
+  me: User;
+  dailyStatus?: string;
+  onSaved: () => void;
+}) {
+  const [dailyEnabled, setDailyEnabled] = useState(me.dailyReminderEnabled);
+  const [dailyHour, setDailyHour] = useState(String(me.dailyReminderHour));
+  const [billDays, setBillDays] = useState(String(me.billReminderDays));
+  const [cashflowEnabled, setCashflowEnabled] = useState(me.cashflowAlertEnabled);
+  const [notifFeedback, setNotifFeedback] = useState<string | null>(null);
+  const save = useAction();
+  const permission = useBrowserNotificationPermission();
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    const result = await save.run(
+      () =>
+        api.me.update({
+          dailyReminderEnabled: dailyEnabled,
+          dailyReminderHour: Number(dailyHour),
+          billReminderDays: Number(billDays),
+          cashflowAlertEnabled: cashflowEnabled,
+        }),
+      "Pengaturan pengingat disimpan.",
+    );
+    if (result) onSaved();
+  }
+
+  async function enableBrowserNotifications() {
+    setNotifFeedback(null);
+    const result = await requestBrowserNotificationPermission();
+    if (result === "granted") {
+      sendTestBrowserNotification();
+      setNotifFeedback("Notifikasi browser diaktifkan.");
+    } else if (result === "denied") {
+      setNotifFeedback("Izin notifikasi ditolak di browser ini.");
+    }
+  }
+
+  function testBrowserNotification() {
+    if (sendTestBrowserNotification()) {
+      setNotifFeedback("Notifikasi uji dikirim ke browser.");
+    } else {
+      setNotifFeedback("Notifikasi browser belum aktif.");
+    }
+  }
+
+  return (
+    <form onSubmit={submit} className="space-y-4">
+      <label
+        htmlFor="pref-daily-enabled"
+        className="flex min-h-11 items-center gap-3 rounded-lg border border-line bg-surface-low px-3.5 py-2.5 text-sm text-foreground"
+      >
+        <input
+          id="pref-daily-enabled"
+          type="checkbox"
+          checked={dailyEnabled}
+          onChange={(event) => setDailyEnabled(event.target.checked)}
+          className="size-4 shrink-0 accent-primary"
+        />
+        <span>Pengingat catat keuangan harian</span>
+      </label>
+
+      <Field
+        label="Jam pengingat harian"
+        htmlFor="pref-daily-hour"
+        hint={dailyStatus}
+      >
+        <Select
+          id="pref-daily-hour"
+          value={dailyHour}
+          disabled={!dailyEnabled}
+          onChange={(event) => setDailyHour(event.target.value)}
+        >
+          {Array.from({ length: 24 }, (_, hour) => (
+            <option key={hour} value={String(hour)}>
+              {String(hour).padStart(2, "0")}:00
+            </option>
+          ))}
+        </Select>
+      </Field>
+
+      <Field
+        label="Jarak pengingat jatuh tempo tagihan & langganan"
+        htmlFor="pref-bill-days"
+      >
+        <Select
+          id="pref-bill-days"
+          value={billDays}
+          onChange={(event) => setBillDays(event.target.value)}
+        >
+          {[1, 2, 3, 5, 7, 14].map((days) => (
+            <option key={days} value={String(days)}>
+              {days} hari sebelumnya (H-{days})
+            </option>
+          ))}
+        </Select>
+      </Field>
+
+      <label
+        htmlFor="pref-cashflow-alert"
+        className="flex min-h-11 items-center gap-3 rounded-lg border border-line bg-surface-low px-3.5 py-2.5 text-sm text-foreground"
+      >
+        <input
+          id="pref-cashflow-alert"
+          type="checkbox"
+          checked={cashflowEnabled}
+          onChange={(event) => setCashflowEnabled(event.target.checked)}
+          className="size-4 shrink-0 accent-primary"
+        />
+        <span>Alert saat cashflow sedang buruk</span>
+      </label>
+
+      {save.error ? <Alert tone="error">{save.error}</Alert> : null}
+      {save.success ? <Alert tone="success">{save.success}</Alert> : null}
+
+      <Button type="submit" loading={save.pending} className="w-full">
+        Simpan pengaturan pengingat
+      </Button>
+
+      <div className="space-y-2.5 border-t border-line pt-4">
+        <p className="text-xs font-semibold text-foreground">Notifikasi browser</p>
+        <p className="text-xs leading-5 text-muted">
+          Opsional. Notifikasi hanya muncul selama halaman FISCA terbuka di browser ini, bukan push latar belakang.
+        </p>
+
+        {permission === "default" ? (
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={enableBrowserNotifications}
+          >
+            Aktifkan notifikasi browser
+          </Button>
+        ) : permission === "granted" ? (
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={testBrowserNotification}
+          >
+            Uji notifikasi
+          </Button>
+        ) : permission === "denied" ? (
+          <p className="text-xs leading-5 text-warning">
+            Izin notifikasi ditolak. Aktifkan izin notifikasi untuk situs ini di pengaturan browser Anda jika ingin menggunakannya.
+          </p>
+        ) : (
+          <p className="text-xs leading-5 text-muted">
+            Browser ini tidak mendukung API notifikasi web. Pengingat tetap tampil di halaman Beranda dan Laporan.
+          </p>
+        )}
+
+        {notifFeedback ? (
+          <p className="text-xs text-muted">{notifFeedback}</p>
+        ) : null}
+      </div>
+    </form>
   );
 }

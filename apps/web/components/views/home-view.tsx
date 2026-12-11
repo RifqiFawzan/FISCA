@@ -28,6 +28,7 @@ import { KpiCard } from "@/components/ui/kpi-card";
 import { Sheet } from "@/components/ui/sheet";
 import { EmptyState } from "@/components/ui/empty-state";
 import { BurnRateCard } from "@/components/finance/burn-rate-card";
+import { HomeAlertsPanel } from "@/components/finance/alerts-center-card";
 import { FinancialHealthCompactCard } from "@/components/finance/financial-health-card";
 import { TransactionList } from "@/components/finance/transaction-row";
 import { TransactionTable } from "@/components/finance/transaction-table";
@@ -50,6 +51,9 @@ export function HomeView() {
   const health = useApi(() => api.analytics.financialHealth(), "analytics:financial-health", {
     staleTimeMs: 30_000,
   });
+  const alerts = useApi(() => api.analytics.alerts(), "analytics:alerts", {
+    staleTimeMs: 30_000,
+  });
   const me = useApi(() => api.me.get(), "me", { staleTimeMs: 60_000 });
   const categories = useApi(() => api.categories.list(), "categories", { staleTimeMs: 60_000 });
   const savings = useApi(() => api.savings.list(), "savings-home");
@@ -69,6 +73,7 @@ export function HomeView() {
     setSheetOpen(false);
     dashboard.reload();
     health.reload();
+    alerts.reload();
   }
 
   const data = dashboard.data;
@@ -158,6 +163,14 @@ export function HomeView() {
             : "Data sudah tersimpan di server."}
         </Alert>
       ) : null}
+
+      <HomeAlertsPanel
+        data={alerts.data}
+        loading={alerts.loading}
+        error={alerts.error}
+        onRetry={alerts.reload}
+        onQuickRecord={() => setSheetOpen(true)}
+      />
 
       {dashboard.loading && !data ? (
         <LoadingSkeleton />

@@ -14,10 +14,14 @@ WHERE id = $1;
 
 -- name: UpdateUserPreferences :one
 UPDATE users
-SET display_name = COALESCE(sqlc.narg('display_name'), display_name),
-    timezone     = COALESCE(sqlc.narg('timezone'), timezone),
-    locale       = COALESCE(sqlc.narg('locale'), locale),
-    payday_day   = COALESCE(sqlc.narg('payday_day'), payday_day)
+SET display_name           = COALESCE(sqlc.narg('display_name'), display_name),
+    timezone               = COALESCE(sqlc.narg('timezone'), timezone),
+    locale                 = COALESCE(sqlc.narg('locale'), locale),
+    payday_day             = COALESCE(sqlc.narg('payday_day'), payday_day),
+    daily_reminder_enabled = COALESCE(sqlc.narg('daily_reminder_enabled'), daily_reminder_enabled),
+    daily_reminder_hour    = COALESCE(sqlc.narg('daily_reminder_hour'), daily_reminder_hour),
+    bill_reminder_days     = COALESCE(sqlc.narg('bill_reminder_days'), bill_reminder_days),
+    cashflow_alert_enabled = COALESCE(sqlc.narg('cashflow_alert_enabled'), cashflow_alert_enabled)
 WHERE id = sqlc.arg('id')
 RETURNING *;
 

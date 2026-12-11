@@ -15,11 +15,15 @@ import (
 
 // UpdateMeInput is the PATCH /me body.
 type UpdateMeInput struct {
-	DisplayName        *string `json:"displayName"`
-	Timezone           *string `json:"timezone"`
-	Locale             *string `json:"locale"`
-	PaydayDay          *int32  `json:"paydayDay"`
-	CompleteOnboarding bool    `json:"completeOnboarding"`
+	DisplayName          *string `json:"displayName"`
+	Timezone             *string `json:"timezone"`
+	Locale               *string `json:"locale"`
+	PaydayDay            *int32  `json:"paydayDay"`
+	DailyReminderEnabled *bool   `json:"dailyReminderEnabled"`
+	DailyReminderHour    *int32  `json:"dailyReminderHour"`
+	BillReminderDays     *int32  `json:"billReminderDays"`
+	CashflowAlertEnabled *bool   `json:"cashflowAlertEnabled"`
+	CompleteOnboarding   bool    `json:"completeOnboarding"`
 }
 
 // GetMe returns the profile row.
@@ -58,13 +62,33 @@ func (s *Service) UpdateMe(ctx context.Context, q *generated.Queries, userID uui
 		v := int16(*in.PaydayDay)
 		paydayDay = &v
 	}
+	var dailyReminderHour *int16
+	if in.DailyReminderHour != nil {
+		if *in.DailyReminderHour < 0 || *in.DailyReminderHour > 23 {
+			return UserDTO{}, Invalid("dailyReminderHour", "Jam pengingat harian harus antara 0 sampai 23")
+		}
+		v := int16(*in.DailyReminderHour)
+		dailyReminderHour = &v
+	}
+	var billReminderDays *int16
+	if in.BillReminderDays != nil {
+		if *in.BillReminderDays < 1 || *in.BillReminderDays > 14 {
+			return UserDTO{}, Invalid("billReminderDays", "Jarak pengingat tagihan harus antara 1 sampai 14 hari")
+		}
+		v := int16(*in.BillReminderDays)
+		billReminderDays = &v
+	}
 
 	user, err := q.UpdateUserPreferences(ctx, generated.UpdateUserPreferencesParams{
-		DisplayName: displayName,
-		Timezone:    timezone,
-		Locale:      locale,
-		PaydayDay:   paydayDay,
-		ID:          pgUUIDValue(userID),
+		DisplayName:          displayName,
+		Timezone:             timezone,
+		Locale:               locale,
+		PaydayDay:            paydayDay,
+		DailyReminderEnabled: in.DailyReminderEnabled,
+		DailyReminderHour:    dailyReminderHour,
+		BillReminderDays:     billReminderDays,
+		CashflowAlertEnabled: in.CashflowAlertEnabled,
+		ID:                   pgUUIDValue(userID),
 	})
 	if err != nil {
 		return UserDTO{}, mapDBError(err)

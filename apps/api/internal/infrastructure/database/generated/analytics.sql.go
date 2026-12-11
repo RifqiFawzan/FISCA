@@ -173,6 +173,36 @@ func (q *Queries) GetCategoryBudgetSpend(ctx context.Context, arg GetCategoryBud
 	return items, nil
 }
 
+const getDailyLoggingActivity = `-- name: GetDailyLoggingActivity :one
+SELECT
+    COUNT(*) FILTER (
+        WHERE occurred_at >= $1
+          AND occurred_at < $2
+    )::bigint AS today_count,
+    MAX(occurred_at)::timestamptz AS last_occurred_at
+FROM transactions
+WHERE user_id = $3
+  AND status = 'active'
+`
+
+type GetDailyLoggingActivityParams struct {
+	TodayStart pgtype.Timestamptz `json:"today_start"`
+	TodayEnd   pgtype.Timestamptz `json:"today_end"`
+	UserID     pgtype.UUID        `json:"user_id"`
+}
+
+type GetDailyLoggingActivityRow struct {
+	TodayCount     int64              `json:"today_count"`
+	LastOccurredAt pgtype.Timestamptz `json:"last_occurred_at"`
+}
+
+func (q *Queries) GetDailyLoggingActivity(ctx context.Context, arg GetDailyLoggingActivityParams) (GetDailyLoggingActivityRow, error) {
+	row := q.db.QueryRow(ctx, getDailyLoggingActivity, arg.TodayStart, arg.TodayEnd, arg.UserID)
+	var i GetDailyLoggingActivityRow
+	err := row.Scan(&i.TodayCount, &i.LastOccurredAt)
+	return i, err
+}
+
 const getLargestTransactions = `-- name: GetLargestTransactions :many
 SELECT id, user_id, type, amount, currency, description, category_id, account_id, from_account_id, to_account_id, payment_method, merchant_name, occurred_at, notes, source, status, voided_at, void_reason, refund_of_id, version, created_at, updated_at
 FROM transactions

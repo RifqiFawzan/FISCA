@@ -1192,6 +1192,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/analytics/alerts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Pengingat catat keuangan harian, tagihan/piutang/langganan jatuh tempo, dan alert cashflow buruk */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Daftar pengingat dan peringatan keuangan yang aktif */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            data: components["schemas"]["AlertsSummary"];
+                            meta: components["schemas"]["Meta"];
+                        };
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/budgets": {
         parameters: {
             query?: never;
@@ -2377,6 +2417,10 @@ export interface components {
             locale: string;
             baseCurrency: string;
             paydayDay: number;
+            dailyReminderEnabled: boolean;
+            dailyReminderHour: number;
+            billReminderDays: number;
+            cashflowAlertEnabled: boolean;
             /** Format: date-time */
             onboardedAt: string | null;
             /** Format: date-time */
@@ -2387,6 +2431,10 @@ export interface components {
             timezone?: string;
             locale?: string;
             paydayDay?: number;
+            dailyReminderEnabled?: boolean;
+            dailyReminderHour?: number;
+            billReminderDays?: number;
+            cashflowAlertEnabled?: boolean;
             completeOnboarding?: boolean;
         };
         Account: {
@@ -2848,6 +2896,80 @@ export interface components {
             savingsRate: components["schemas"]["SavingsRateMetric"];
             assumptions: string[];
             limitations: string[];
+        };
+        AlertItem: {
+            id: string;
+            /** @enum {string} */
+            category: "daily_logging" | "payable" | "receivable" | "subscription" | "cashflow";
+            /** @enum {string} */
+            severity: "critical" | "warning" | "info";
+            title: string;
+            message: string;
+            actionLabel: string;
+            actionHref: string;
+            /** Format: int64 */
+            amount: number | null;
+            count: number | null;
+            /** Format: date */
+            dueDate: string | null;
+        };
+        DailyLoggingStatus: {
+            enabled: boolean;
+            reminderHour: number;
+            loggedToday: boolean;
+            /** Format: int64 */
+            todayCount: number;
+            /** Format: date-time */
+            lastLoggedAt: string | null;
+            daysSinceLastLog: number | null;
+            shouldRemind: boolean;
+        };
+        DebtReminderSummary: {
+            windowDays: number;
+            overduePayableCount: number;
+            /** Format: int64 */
+            overduePayableTotal: number;
+            dueSoonPayableCount: number;
+            /** Format: int64 */
+            dueSoonPayableTotal: number;
+            overdueReceivableCount: number;
+            /** Format: int64 */
+            overdueReceivableTotal: number;
+            dueSoonReceivableCount: number;
+            /** Format: int64 */
+            dueSoonReceivableTotal: number;
+            dueSubscriptionCount: number;
+            /** Format: int64 */
+            dueSubscriptionTotal: number;
+        };
+        CashflowAlertSummary: {
+            enabled: boolean;
+            /** @enum {string} */
+            status: "healthy" | "warning" | "critical";
+            /** Format: int64 */
+            periodIncome: number;
+            /** Format: int64 */
+            periodExpense: number;
+            /** Format: int64 */
+            periodNet: number;
+            /** Format: int64 */
+            projectedEndBalance: number;
+            /** Format: int64 */
+            dailyBurnRate: number;
+            /** Format: int64 */
+            safeDailySpend: number;
+        };
+        AlertsSummary: {
+            /** Format: date-time */
+            generatedAt: string;
+            period: components["schemas"]["Period"];
+            criticalCount: number;
+            warningCount: number;
+            infoCount: number;
+            dailyLogging: components["schemas"]["DailyLoggingStatus"];
+            debtSummary: components["schemas"]["DebtReminderSummary"];
+            cashflow: components["schemas"]["CashflowAlertSummary"];
+            items: components["schemas"]["AlertItem"][];
         };
         /** @enum {string} */
         InvoiceDirection: "payable" | "receivable";

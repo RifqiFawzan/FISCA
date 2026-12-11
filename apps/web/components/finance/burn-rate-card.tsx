@@ -25,10 +25,12 @@ function formatCycleDate(ymd: string): string {
 
 export function BurnRateCard({
   data,
+  id,
   className,
   showCycleLink = true,
 }: {
   data: BurnRate;
+  id?: string;
   className?: string;
   showCycleLink?: boolean;
 }) {
@@ -49,7 +51,7 @@ export function BurnRateCard({
   }
 
   return (
-    <Card className={className}>
+    <Card id={id} className={className}>
       <CardHeader
         title="Burn rate & saldo akhir"
         description={

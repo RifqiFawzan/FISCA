@@ -206,15 +206,19 @@ type Transaction struct {
 }
 
 type User struct {
-	ID           pgtype.UUID        `json:"id"`
-	Email        string             `json:"email"`
-	DisplayName  string             `json:"display_name"`
-	Timezone     string             `json:"timezone"`
-	Locale       string             `json:"locale"`
-	BaseCurrency string             `json:"base_currency"`
-	OnboardedAt  pgtype.Timestamptz `json:"onboarded_at"`
-	CreatedAt    pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
-	PasswordHash *string            `json:"password_hash"`
-	PaydayDay    int16              `json:"payday_day"`
+	ID                   pgtype.UUID        `json:"id"`
+	Email                string             `json:"email"`
+	DisplayName          string             `json:"display_name"`
+	Timezone             string             `json:"timezone"`
+	Locale               string             `json:"locale"`
+	BaseCurrency         string             `json:"base_currency"`
+	OnboardedAt          pgtype.Timestamptz `json:"onboarded_at"`
+	CreatedAt            pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt            pgtype.Timestamptz `json:"updated_at"`
+	PasswordHash         *string            `json:"password_hash"`
+	PaydayDay            int16              `json:"payday_day"`
+	DailyReminderEnabled bool               `json:"daily_reminder_enabled"`
+	DailyReminderHour    int16              `json:"daily_reminder_hour"`
+	BillReminderDays     int16              `json:"bill_reminder_days"`
+	CashflowAlertEnabled bool               `json:"cashflow_alert_enabled"`
 }

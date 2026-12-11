@@ -40,7 +40,7 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (S
 const createUserWithPassword = `-- name: CreateUserWithPassword :one
 INSERT INTO users (id, email, display_name, password_hash)
 VALUES ($1, $2, $3, $4)
-RETURNING id, email, display_name, timezone, locale, base_currency, onboarded_at, created_at, updated_at, password_hash, payday_day
+RETURNING id, email, display_name, timezone, locale, base_currency, onboarded_at, created_at, updated_at, password_hash, payday_day, daily_reminder_enabled, daily_reminder_hour, bill_reminder_days, cashflow_alert_enabled
 `
 
 type CreateUserWithPasswordParams struct {
@@ -70,6 +70,10 @@ func (q *Queries) CreateUserWithPassword(ctx context.Context, arg CreateUserWith
 		&i.UpdatedAt,
 		&i.PasswordHash,
 		&i.PaydayDay,
+		&i.DailyReminderEnabled,
+		&i.DailyReminderHour,
+		&i.BillReminderDays,
+		&i.CashflowAlertEnabled,
 	)
 	return i, err
 }
@@ -111,7 +115,7 @@ func (q *Queries) GetActiveSessionByTokenHash(ctx context.Context, tokenHash str
 
 const getUserByEmail = `-- name: GetUserByEmail :one
 
-SELECT id, email, display_name, timezone, locale, base_currency, onboarded_at, created_at, updated_at, password_hash, payday_day
+SELECT id, email, display_name, timezone, locale, base_currency, onboarded_at, created_at, updated_at, password_hash, payday_day, daily_reminder_enabled, daily_reminder_hour, bill_reminder_days, cashflow_alert_enabled
 FROM users
 WHERE email = $1
 `
@@ -134,6 +138,10 @@ func (q *Queries) GetUserByEmail(ctx context.Context, email string) (User, error
 		&i.UpdatedAt,
 		&i.PasswordHash,
 		&i.PaydayDay,
+		&i.DailyReminderEnabled,
+		&i.DailyReminderHour,
+		&i.BillReminderDays,
+		&i.CashflowAlertEnabled,
 	)
 	return i, err
 }
@@ -174,7 +182,7 @@ const updateUserPassword = `-- name: UpdateUserPassword :one
 UPDATE users
 SET password_hash = $1
 WHERE email = $2
-RETURNING id, email, display_name, timezone, locale, base_currency, onboarded_at, created_at, updated_at, password_hash, payday_day
+RETURNING id, email, display_name, timezone, locale, base_currency, onboarded_at, created_at, updated_at, password_hash, payday_day, daily_reminder_enabled, daily_reminder_hour, bill_reminder_days, cashflow_alert_enabled
 `
 
 type UpdateUserPasswordParams struct {
@@ -199,6 +207,10 @@ func (q *Queries) UpdateUserPassword(ctx context.Context, arg UpdateUserPassword
 		&i.UpdatedAt,
 		&i.PasswordHash,
 		&i.PaydayDay,
+		&i.DailyReminderEnabled,
+		&i.DailyReminderHour,
+		&i.BillReminderDays,
+		&i.CashflowAlertEnabled,
 	)
 	return i, err
 }

@@ -358,9 +358,20 @@ func TestContractMatchesLiveAPI(t *testing.T) {
 	me := call(http.MethodGet, "/api/v1/me", "/api/v1/me", nil, "", http.StatusOK)
 	_ = me
 	call(http.MethodPatch, "/api/v1/me", "/api/v1/me",
-		map[string]any{"displayName": "Contract Tester", "paydayDay": 16}, "", http.StatusOK)
+		map[string]any{
+			"displayName":          "Contract Tester",
+			"paydayDay":            16,
+			"dailyReminderEnabled": true,
+			"dailyReminderHour":    19,
+			"billReminderDays":     5,
+			"cashflowAlertEnabled": true,
+		}, "", http.StatusOK)
 	call(http.MethodPatch, "/api/v1/me", "/api/v1/me",
-		map[string]any{"paydayDay": 1}, "", http.StatusOK)
+		map[string]any{
+			"paydayDay":         1,
+			"dailyReminderHour": 20,
+			"billReminderDays":  3,
+		}, "", http.StatusOK)
 
 	// --- categories ----------------------------------------------------------
 	call(http.MethodGet, "/api/v1/categories", "/api/v1/categories", nil, "", http.StatusOK)
@@ -406,6 +417,7 @@ func TestContractMatchesLiveAPI(t *testing.T) {
 	call(http.MethodGet, "/api/v1/analytics/cash-flow", "/api/v1/analytics/cash-flow?period=this_month&bucket=day", nil, "", http.StatusOK)
 	call(http.MethodGet, "/api/v1/analytics/cash-flow-forecast", "/api/v1/analytics/cash-flow-forecast", nil, "", http.StatusOK)
 	call(http.MethodGet, "/api/v1/analytics/financial-health", "/api/v1/analytics/financial-health", nil, "", http.StatusOK)
+	call(http.MethodGet, "/api/v1/analytics/alerts", "/api/v1/analytics/alerts", nil, "", http.StatusOK)
 
 	// --- budgets -------------------------------------------------------------
 	call(http.MethodPost, "/api/v1/budgets", "/api/v1/budgets",

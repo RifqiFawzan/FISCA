@@ -12,7 +12,7 @@ import (
 )
 
 const getUserByID = `-- name: GetUserByID :one
-SELECT id, email, display_name, timezone, locale, base_currency, onboarded_at, created_at, updated_at, password_hash, payday_day
+SELECT id, email, display_name, timezone, locale, base_currency, onboarded_at, created_at, updated_at, password_hash, payday_day, daily_reminder_enabled, daily_reminder_hour, bill_reminder_days, cashflow_alert_enabled
 FROM users
 WHERE id = $1
 `
@@ -32,6 +32,10 @@ func (q *Queries) GetUserByID(ctx context.Context, id pgtype.UUID) (User, error)
 		&i.UpdatedAt,
 		&i.PasswordHash,
 		&i.PaydayDay,
+		&i.DailyReminderEnabled,
+		&i.DailyReminderHour,
+		&i.BillReminderDays,
+		&i.CashflowAlertEnabled,
 	)
 	return i, err
 }
@@ -49,20 +53,28 @@ func (q *Queries) MarkUserOnboarded(ctx context.Context, id pgtype.UUID) error {
 
 const updateUserPreferences = `-- name: UpdateUserPreferences :one
 UPDATE users
-SET display_name = COALESCE($1, display_name),
-    timezone     = COALESCE($2, timezone),
-    locale       = COALESCE($3, locale),
-    payday_day   = COALESCE($4, payday_day)
-WHERE id = $5
-RETURNING id, email, display_name, timezone, locale, base_currency, onboarded_at, created_at, updated_at, password_hash, payday_day
+SET display_name           = COALESCE($1, display_name),
+    timezone               = COALESCE($2, timezone),
+    locale                 = COALESCE($3, locale),
+    payday_day             = COALESCE($4, payday_day),
+    daily_reminder_enabled = COALESCE($5, daily_reminder_enabled),
+    daily_reminder_hour    = COALESCE($6, daily_reminder_hour),
+    bill_reminder_days     = COALESCE($7, bill_reminder_days),
+    cashflow_alert_enabled = COALESCE($8, cashflow_alert_enabled)
+WHERE id = $9
+RETURNING id, email, display_name, timezone, locale, base_currency, onboarded_at, created_at, updated_at, password_hash, payday_day, daily_reminder_enabled, daily_reminder_hour, bill_reminder_days, cashflow_alert_enabled
 `
 
 type UpdateUserPreferencesParams struct {
-	DisplayName *string     `json:"display_name"`
-	Timezone    *string     `json:"timezone"`
-	Locale      *string     `json:"locale"`
-	PaydayDay   *int16      `json:"payday_day"`
-	ID          pgtype.UUID `json:"id"`
+	DisplayName          *string     `json:"display_name"`
+	Timezone             *string     `json:"timezone"`
+	Locale               *string     `json:"locale"`
+	PaydayDay            *int16      `json:"payday_day"`
+	DailyReminderEnabled *bool       `json:"daily_reminder_enabled"`
+	DailyReminderHour    *int16      `json:"daily_reminder_hour"`
+	BillReminderDays     *int16      `json:"bill_reminder_days"`
+	CashflowAlertEnabled *bool       `json:"cashflow_alert_enabled"`
+	ID                   pgtype.UUID `json:"id"`
 }
 
 func (q *Queries) UpdateUserPreferences(ctx context.Context, arg UpdateUserPreferencesParams) (User, error) {
@@ -71,6 +83,10 @@ func (q *Queries) UpdateUserPreferences(ctx context.Context, arg UpdateUserPrefe
 		arg.Timezone,
 		arg.Locale,
 		arg.PaydayDay,
+		arg.DailyReminderEnabled,
+		arg.DailyReminderHour,
+		arg.BillReminderDays,
+		arg.CashflowAlertEnabled,
 		arg.ID,
 	)
 	var i User
@@ -86,6 +102,10 @@ func (q *Queries) UpdateUserPreferences(ctx context.Context, arg UpdateUserPrefe
 		&i.UpdatedAt,
 		&i.PasswordHash,
 		&i.PaydayDay,
+		&i.DailyReminderEnabled,
+		&i.DailyReminderHour,
+		&i.BillReminderDays,
+		&i.CashflowAlertEnabled,
 	)
 	return i, err
 }
@@ -97,7 +117,7 @@ ON CONFLICT (id) DO UPDATE
     SET email        = EXCLUDED.email,
         display_name = EXCLUDED.display_name,
         updated_at   = now()
-RETURNING id, email, display_name, timezone, locale, base_currency, onboarded_at, created_at, updated_at, password_hash, payday_day
+RETURNING id, email, display_name, timezone, locale, base_currency, onboarded_at, created_at, updated_at, password_hash, payday_day, daily_reminder_enabled, daily_reminder_hour, bill_reminder_days, cashflow_alert_enabled
 `
 
 type UpsertUserParams struct {
@@ -121,6 +141,10 @@ func (q *Queries) UpsertUser(ctx context.Context, arg UpsertUserParams) (User, e
 		&i.UpdatedAt,
 		&i.PasswordHash,
 		&i.PaydayDay,
+		&i.DailyReminderEnabled,
+		&i.DailyReminderHour,
+		&i.BillReminderDays,
+		&i.CashflowAlertEnabled,
 	)
 	return i, err
 }

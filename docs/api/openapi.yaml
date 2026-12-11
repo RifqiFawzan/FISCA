@@ -679,6 +679,24 @@ paths:
                 additionalProperties: false
         '401': {$ref: '#/components/responses/Unauthorized'}
 
+  /api/v1/analytics/alerts:
+    get:
+      tags: [analytics]
+      summary: Pengingat catat keuangan harian, tagihan/piutang/langganan jatuh tempo, dan alert cashflow buruk
+      responses:
+        '200':
+          description: Daftar pengingat dan peringatan keuangan yang aktif
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data: {$ref: '#/components/schemas/AlertsSummary'}
+                  meta: {$ref: '#/components/schemas/Meta'}
+                additionalProperties: false
+        '401': {$ref: '#/components/responses/Unauthorized'}
+
   /api/v1/budgets:
     get:
       tags: [budgets]
@@ -1492,7 +1510,20 @@ components:
 
     User:
       type: object
-      required: [id, email, displayName, timezone, locale, baseCurrency, paydayDay, onboardedAt, createdAt]
+      required:
+        - id
+        - email
+        - displayName
+        - timezone
+        - locale
+        - baseCurrency
+        - paydayDay
+        - dailyReminderEnabled
+        - dailyReminderHour
+        - billReminderDays
+        - cashflowAlertEnabled
+        - onboardedAt
+        - createdAt
       properties:
         id: {type: string, format: uuid}
         email: {type: string}
@@ -1501,6 +1532,10 @@ components:
         locale: {type: string}
         baseCurrency: {type: string}
         paydayDay: {type: integer, minimum: 1, maximum: 28}
+        dailyReminderEnabled: {type: boolean}
+        dailyReminderHour: {type: integer, minimum: 0, maximum: 23}
+        billReminderDays: {type: integer, minimum: 1, maximum: 14}
+        cashflowAlertEnabled: {type: boolean}
         onboardedAt: {type: string, format: date-time, nullable: true}
         createdAt: {type: string, format: date-time}
       additionalProperties: false
@@ -1512,6 +1547,10 @@ components:
         timezone: {type: string}
         locale: {type: string}
         paydayDay: {type: integer, minimum: 1, maximum: 28}
+        dailyReminderEnabled: {type: boolean}
+        dailyReminderHour: {type: integer, minimum: 0, maximum: 23}
+        billReminderDays: {type: integer, minimum: 1, maximum: 14}
+        cashflowAlertEnabled: {type: boolean}
         completeOnboarding: {type: boolean}
       additionalProperties: false
 
@@ -2111,6 +2150,121 @@ components:
         limitations:
           type: array
           items: {type: string}
+      additionalProperties: false
+
+    AlertItem:
+      type: object
+      required:
+        - id
+        - category
+        - severity
+        - title
+        - message
+        - actionLabel
+        - actionHref
+        - amount
+        - count
+        - dueDate
+      properties:
+        id: {type: string}
+        category: {type: string, enum: [daily_logging, payable, receivable, subscription, cashflow]}
+        severity: {type: string, enum: [critical, warning, info]}
+        title: {type: string}
+        message: {type: string}
+        actionLabel: {type: string}
+        actionHref: {type: string}
+        amount: {type: integer, format: int64, nullable: true}
+        count: {type: integer, nullable: true}
+        dueDate: {type: string, format: date, nullable: true}
+      additionalProperties: false
+
+    DailyLoggingStatus:
+      type: object
+      required: [enabled, reminderHour, loggedToday, todayCount, lastLoggedAt, daysSinceLastLog, shouldRemind]
+      properties:
+        enabled: {type: boolean}
+        reminderHour: {type: integer, minimum: 0, maximum: 23}
+        loggedToday: {type: boolean}
+        todayCount: {type: integer, format: int64}
+        lastLoggedAt: {type: string, format: date-time, nullable: true}
+        daysSinceLastLog: {type: integer, nullable: true}
+        shouldRemind: {type: boolean}
+      additionalProperties: false
+
+    DebtReminderSummary:
+      type: object
+      required:
+        - windowDays
+        - overduePayableCount
+        - overduePayableTotal
+        - dueSoonPayableCount
+        - dueSoonPayableTotal
+        - overdueReceivableCount
+        - overdueReceivableTotal
+        - dueSoonReceivableCount
+        - dueSoonReceivableTotal
+        - dueSubscriptionCount
+        - dueSubscriptionTotal
+      properties:
+        windowDays: {type: integer}
+        overduePayableCount: {type: integer}
+        overduePayableTotal: {type: integer, format: int64}
+        dueSoonPayableCount: {type: integer}
+        dueSoonPayableTotal: {type: integer, format: int64}
+        overdueReceivableCount: {type: integer}
+        overdueReceivableTotal: {type: integer, format: int64}
+        dueSoonReceivableCount: {type: integer}
+        dueSoonReceivableTotal: {type: integer, format: int64}
+        dueSubscriptionCount: {type: integer}
+        dueSubscriptionTotal: {type: integer, format: int64}
+      additionalProperties: false
+
+    CashflowAlertSummary:
+      type: object
+      required:
+        - enabled
+        - status
+        - periodIncome
+        - periodExpense
+        - periodNet
+        - projectedEndBalance
+        - dailyBurnRate
+        - safeDailySpend
+      properties:
+        enabled: {type: boolean}
+        status: {type: string, enum: [healthy, warning, critical]}
+        periodIncome: {type: integer, format: int64}
+        periodExpense: {type: integer, format: int64}
+        periodNet: {type: integer, format: int64}
+        projectedEndBalance: {type: integer, format: int64}
+        dailyBurnRate: {type: integer, format: int64}
+        safeDailySpend: {type: integer, format: int64}
+      additionalProperties: false
+
+    AlertsSummary:
+      type: object
+      required:
+        - generatedAt
+        - period
+        - criticalCount
+        - warningCount
+        - infoCount
+        - dailyLogging
+        - debtSummary
+        - cashflow
+        - items
+      properties:
+        generatedAt: {type: string, format: date-time}
+        period: {$ref: '#/components/schemas/Period'}
+        criticalCount: {type: integer}
+        warningCount: {type: integer}
+        infoCount: {type: integer}
+        dailyLogging: {$ref: '#/components/schemas/DailyLoggingStatus'}
+        debtSummary: {$ref: '#/components/schemas/DebtReminderSummary'}
+        cashflow: {$ref: '#/components/schemas/CashflowAlertSummary'}
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/AlertItem'}
       additionalProperties: false
 
     InvoiceDirection:

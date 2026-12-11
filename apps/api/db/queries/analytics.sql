@@ -143,3 +143,14 @@ WHERE user_id = sqlc.arg('user_id')
   AND occurred_at < sqlc.arg('to_ts')
 GROUP BY 1
 ORDER BY 1 ASC;
+
+-- name: GetDailyLoggingActivity :one
+SELECT
+    COUNT(*) FILTER (
+        WHERE occurred_at >= sqlc.arg('today_start')
+          AND occurred_at < sqlc.arg('today_end')
+    )::bigint AS today_count,
+    MAX(occurred_at)::timestamptz AS last_occurred_at
+FROM transactions
+WHERE user_id = sqlc.arg('user_id')
+  AND status = 'active';
