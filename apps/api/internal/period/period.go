@@ -42,6 +42,84 @@ func CurrentMonth(loc *time.Location, now time.Time) Range {
 	return monthRange(start, loc)
 }
 
+// NormalizePayday clamps a payday day of month to 1..28, defaulting invalid values to 1.
+func NormalizePayday(day int) int {
+	if day < 1 || day > 28 {
+		return 1
+	}
+	return day
+}
+
+// CurrentCycle returns the billing/payday cycle containing now in loc.
+// When paydayDay is 1 (default), it matches the calendar month.
+func CurrentCycle(loc *time.Location, now time.Time, paydayDay int) Range {
+	if loc == nil {
+		loc = Location("")
+	}
+	paydayDay = NormalizePayday(paydayDay)
+	if paydayDay == 1 {
+		return CurrentMonth(loc, now)
+	}
+	local := now.In(loc)
+	var start time.Time
+	if local.Day() >= paydayDay {
+		start = time.Date(local.Year(), local.Month(), paydayDay, 0, 0, 0, 0, loc)
+	} else {
+		prevMonth := time.Date(local.Year(), local.Month(), 1, 0, 0, 0, 0, loc).AddDate(0, -1, 0)
+		start = time.Date(prevMonth.Year(), prevMonth.Month(), paydayDay, 0, 0, 0, 0, loc)
+	}
+	return cycleRange(start, paydayDay, loc)
+}
+
+// CycleOf returns the payday cycle containing t in loc.
+func CycleOf(t time.Time, loc *time.Location, paydayDay int) Range {
+	return CurrentCycle(loc, t, paydayDay)
+}
+
+// ShiftCycle moves a monthly or payday cycle range by n months.
+func ShiftCycle(r Range, n int, loc *time.Location, paydayDay int) Range {
+	if loc == nil {
+		loc = Location("")
+	}
+	paydayDay = NormalizePayday(paydayDay)
+	if paydayDay == 1 {
+		return Shift(r, n, loc)
+	}
+	base := r.StartDate.In(loc)
+	targetMonth := time.Date(base.Year(), base.Month(), 1, 0, 0, 0, 0, loc).AddDate(0, n, 0)
+	start := time.Date(targetMonth.Year(), targetMonth.Month(), paydayDay, 0, 0, 0, 0, loc)
+	return cycleRange(start, paydayDay, loc)
+}
+
+// ParseWithPayday resolves a period query relative to a custom monthly payday cycle
+// when paydayDay > 1, falling back to Parse otherwise or for explicit ranges.
+func ParseWithPayday(raw string, loc *time.Location, now time.Time, paydayDay int) (Range, error) {
+	if loc == nil {
+		loc = Location("")
+	}
+	paydayDay = NormalizePayday(paydayDay)
+	if paydayDay == 1 {
+		return Parse(raw, loc, now)
+	}
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "this_month", "bulan_ini", "current_month", "this_cycle", "siklus_ini":
+		return CurrentCycle(loc, now, paydayDay), nil
+	case "last_month", "bulan_lalu", "last_cycle", "siklus_lalu":
+		return ShiftCycle(CurrentCycle(loc, now, paydayDay), -1, loc, paydayDay), nil
+	case "next_month", "bulan_depan", "next_cycle", "siklus_depan":
+		return ShiftCycle(CurrentCycle(loc, now, paydayDay), 1, loc, paydayDay), nil
+	}
+	return Parse(raw, loc, now)
+}
+
+func cycleRange(start time.Time, paydayDay int, loc *time.Location) Range {
+	nextMonth := time.Date(start.Year(), start.Month(), 1, 0, 0, 0, 0, loc).AddDate(0, 1, 0)
+	end := time.Date(nextMonth.Year(), nextMonth.Month(), paydayDay, 0, 0, 0, 0, loc)
+	r := fullRange(start, end, loc, dayWindowLabel(start, end), "month")
+	r.Key = start.In(loc).Format("2006-01-02") + ".." + end.In(loc).AddDate(0, 0, -1).Format("2006-01-02")
+	return r
+}
+
 // Parse resolves a period query. Supported values:
 //
 //	"" | "this_month" | "bulan_ini" | "current_month"

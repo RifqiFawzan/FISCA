@@ -16,7 +16,8 @@ WHERE id = $1;
 UPDATE users
 SET display_name = COALESCE(sqlc.narg('display_name'), display_name),
     timezone     = COALESCE(sqlc.narg('timezone'), timezone),
-    locale       = COALESCE(sqlc.narg('locale'), locale)
+    locale       = COALESCE(sqlc.narg('locale'), locale),
+    payday_day   = COALESCE(sqlc.narg('payday_day'), payday_day)
 WHERE id = sqlc.arg('id')
 RETURNING *;
 

@@ -486,14 +486,13 @@ func (s *Service) listParams(ctx context.Context, q *generated.Queries, userID u
 		params.Q = &qstr
 	}
 
-	tz, err := s.UserTimezone(ctx, q, userID)
+	loc, paydayDay, err := s.UserPeriodPrefs(ctx, q, userID)
 	if err != nil {
 		return params, err
 	}
-	loc := period.Location(tz)
 
 	if in.Period != "" {
-		r, err := period.Parse(in.Period, loc, s.Now())
+		r, err := period.ParseWithPayday(in.Period, loc, s.Now(), paydayDay)
 		if err != nil {
 			return params, Invalid("period", err.Error())
 		}

@@ -1474,7 +1474,7 @@ components:
 
     User:
       type: object
-      required: [id, email, displayName, timezone, locale, baseCurrency, onboardedAt, createdAt]
+      required: [id, email, displayName, timezone, locale, baseCurrency, paydayDay, onboardedAt, createdAt]
       properties:
         id: {type: string, format: uuid}
         email: {type: string}
@@ -1482,6 +1482,7 @@ components:
         timezone: {type: string}
         locale: {type: string}
         baseCurrency: {type: string}
+        paydayDay: {type: integer, minimum: 1, maximum: 28}
         onboardedAt: {type: string, format: date-time, nullable: true}
         createdAt: {type: string, format: date-time}
       additionalProperties: false
@@ -1492,6 +1493,7 @@ components:
         displayName: {type: string}
         timezone: {type: string}
         locale: {type: string}
+        paydayDay: {type: integer, minimum: 1, maximum: 28}
         completeOnboarding: {type: boolean}
       additionalProperties: false
 
@@ -1805,6 +1807,48 @@ components:
             - type: 'null'
         weeklySpendingPlan:
           $ref: '#/components/schemas/WeeklySpendingPlan'
+        burnRate:
+          $ref: '#/components/schemas/BurnRate'
+      additionalProperties: false
+
+    BurnRate:
+      type: object
+      required:
+        - period
+        - paydayDay
+        - nextPaydayDate
+        - totalDays
+        - daysElapsed
+        - daysRemaining
+        - currentBalance
+        - periodExpense
+        - scheduledPayables
+        - dailyBurnRate
+        - safeDailySpend
+        - projectedRemainingExpense
+        - projectedEndBalance
+        - daysUntilDepletion
+        - estimatedDepletionDate
+        - status
+        - basisNote
+      properties:
+        period: {$ref: '#/components/schemas/Period'}
+        paydayDay: {type: integer, minimum: 1, maximum: 28}
+        nextPaydayDate: {type: string, format: date}
+        totalDays: {type: integer}
+        daysElapsed: {type: integer}
+        daysRemaining: {type: integer}
+        currentBalance: {type: integer, format: int64}
+        periodExpense: {type: integer, format: int64}
+        scheduledPayables: {type: integer, format: int64}
+        dailyBurnRate: {type: integer, format: int64}
+        safeDailySpend: {type: integer, format: int64}
+        projectedRemainingExpense: {type: integer, format: int64}
+        projectedEndBalance: {type: integer, format: int64}
+        daysUntilDepletion: {type: integer, nullable: true}
+        estimatedDepletionDate: {type: string, format: date, nullable: true}
+        status: {type: string, enum: [safe, tight, deficit, no_spend]}
+        basisNote: {type: string}
       additionalProperties: false
 
     WeeklySpendingPlan:
@@ -1833,6 +1877,8 @@ components:
         monthlyTrend:
           type: array
           items: {$ref: '#/components/schemas/MonthlyTotal'}
+        burnRate:
+          $ref: '#/components/schemas/BurnRate'
       additionalProperties: false
 
     LargestTransactions:

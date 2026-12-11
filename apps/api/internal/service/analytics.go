@@ -38,6 +38,7 @@ type DashboardDTO struct {
 	MonthlyTrend       []MonthlyTotalDTO      `json:"monthlyTrend"`
 	Budget             *BudgetDTO             `json:"budget"`
 	WeeklySpendingPlan *WeeklySpendingPlanDTO `json:"weeklySpendingPlan,omitempty"`
+	BurnRate           *BurnRateDTO           `json:"burnRate,omitempty"`
 }
 
 // FinancialSummaryDTO is the reports header payload.
@@ -48,6 +49,7 @@ type FinancialSummaryDTO struct {
 	Delta        SummaryDTO         `json:"delta"`
 	Categories   []CategorySpendDTO `json:"categories"`
 	MonthlyTrend []MonthlyTotalDTO  `json:"monthlyTrend"`
+	BurnRate     *BurnRateDTO       `json:"burnRate,omitempty"`
 }
 
 // LargestTransactionsDTO lists the biggest expenses (or a chosen type).
@@ -133,7 +135,7 @@ type CashFlowForecastDTO struct {
 
 // Dashboard builds everything the Home screen needs in one request.
 func (s *Service) Dashboard(ctx context.Context, q *generated.Queries, userID uuid.UUID, periodRaw string) (DashboardDTO, error) {
-	r, loc, err := s.resolvePeriodAndLoc(ctx, q, userID, periodRaw)
+	r, loc, paydayDay, err := s.resolvePeriodPrefs(ctx, q, userID, periodRaw)
 	if err != nil {
 		return DashboardDTO{}, err
 	}
@@ -148,7 +150,9 @@ func (s *Service) Dashboard(ctx context.Context, q *generated.Queries, userID uu
 		invoices   []InvoiceDTO
 		invoicesOK bool
 	)
-	currentMonth := r.Key == period.CurrentMonth(loc, s.Now()).Key
+	now := s.Now()
+	activeCycle := period.CurrentCycle(loc, now, paydayDay)
+	currentCycle := r.StartDate.Equal(activeCycle.StartDate) && r.EndDate.Equal(activeCycle.EndDate)
 
 	if err := s.runParallel(ctx, q,
 		func(gctx context.Context) error {
@@ -197,7 +201,7 @@ func (s *Service) Dashboard(ctx context.Context, q *generated.Queries, userID uu
 			return err
 		},
 		func(gctx context.Context) error {
-			if !currentMonth {
+			if !currentCycle {
 				return nil
 			}
 			var err error
@@ -217,9 +221,17 @@ func (s *Service) Dashboard(ctx context.Context, q *generated.Queries, userID uu
 		categories = categories[:6]
 	}
 
-	var weeklyPlan *WeeklySpendingPlanDTO
-	if currentMonth && invoicesOK {
-		weeklyPlan = buildWeeklySpendingPlan(budget, invoices, s.Now(), loc)
+	var (
+		weeklyPlan *WeeklySpendingPlanDTO
+		burnRate   *BurnRateDTO
+	)
+	if currentCycle {
+		var unpaidPayables []InvoiceDTO
+		if invoicesOK {
+			unpaidPayables = invoices
+			weeklyPlan = buildWeeklySpendingPlan(budget, unpaidPayables, r, now, loc)
+		}
+		burnRate = buildBurnRate(r, paydayDay, accounts, totals.Expense, unpaidPayables, now, loc)
 	}
 
 	return DashboardDTO{
@@ -231,22 +243,29 @@ func (s *Service) Dashboard(ctx context.Context, q *generated.Queries, userID uu
 		MonthlyTrend:       trend,
 		Budget:             budget,
 		WeeklySpendingPlan: weeklyPlan,
+		BurnRate:           burnRate,
 	}, nil
 }
 
 // FinancialSummary aggregates the selected period plus the previous one.
 func (s *Service) FinancialSummary(ctx context.Context, q *generated.Queries, userID uuid.UUID, periodRaw string) (FinancialSummaryDTO, error) {
-	r, loc, err := s.resolvePeriodAndLoc(ctx, q, userID, periodRaw)
+	r, loc, paydayDay, err := s.resolvePeriodPrefs(ctx, q, userID, periodRaw)
 	if err != nil {
 		return FinancialSummaryDTO{}, err
 	}
-	prev := period.Shift(r, -1, loc)
+	prev := previousPeriod(r, loc, paydayDay)
+	now := s.Now()
+	activeCycle := period.CurrentCycle(loc, now, paydayDay)
+	currentCycle := r.StartDate.Equal(activeCycle.StartDate) && r.EndDate.Equal(activeCycle.EndDate)
 
 	var (
 		currentTotals SummaryDTO
 		prevTotals    SummaryDTO
 		categories    []CategorySpendDTO
 		trend         []MonthlyTotalDTO
+		accounts      []AccountDTO
+		invoices      []InvoiceDTO
+		invoicesOK    bool
 	)
 	if err := s.runParallel(ctx, q,
 		func(gctx context.Context) error {
@@ -269,8 +288,38 @@ func (s *Service) FinancialSummary(ctx context.Context, q *generated.Queries, us
 			trend, err = s.monthlyTrend(gctx, q, userID, period.Shift(r, -5, loc), r)
 			return err
 		},
+		func(gctx context.Context) error {
+			if !currentCycle {
+				return nil
+			}
+			var err error
+			accounts, err = s.ListAccounts(gctx, q, userID)
+			return err
+		},
+		func(gctx context.Context) error {
+			if !currentCycle {
+				return nil
+			}
+			var err error
+			invoices, err = s.ListInvoices(gctx, q, userID, ListInvoicesInput{
+				Direction: "payable",
+				Status:    "unpaid",
+				Limit:     100,
+			})
+			invoicesOK = err == nil
+			return nil
+		},
 	); err != nil {
 		return FinancialSummaryDTO{}, err
+	}
+
+	var burnRate *BurnRateDTO
+	if currentCycle {
+		var unpaidPayables []InvoiceDTO
+		if invoicesOK {
+			unpaidPayables = invoices
+		}
+		burnRate = buildBurnRate(r, paydayDay, accounts, currentTotals.Expense, unpaidPayables, now, loc)
 	}
 
 	return FinancialSummaryDTO{
@@ -284,6 +333,7 @@ func (s *Service) FinancialSummary(ctx context.Context, q *generated.Queries, us
 		},
 		Categories:   categories,
 		MonthlyTrend: trend,
+		BurnRate:     burnRate,
 	}, nil
 }
 
@@ -439,11 +489,11 @@ func (s *Service) UnusualSpending(ctx context.Context, q *generated.Queries, use
 
 // SpendingComparison compares the period with the previous period.
 func (s *Service) SpendingComparison(ctx context.Context, q *generated.Queries, userID uuid.UUID, periodRaw string) (SpendingComparisonDTO, error) {
-	r, loc, err := s.resolvePeriodAndLoc(ctx, q, userID, periodRaw)
+	r, loc, paydayDay, err := s.resolvePeriodPrefs(ctx, q, userID, periodRaw)
 	if err != nil {
 		return SpendingComparisonDTO{}, err
 	}
-	prev := period.Shift(r, -1, loc)
+	prev := previousPeriod(r, loc, paydayDay)
 
 	var (
 		currentTotals SummaryDTO
@@ -574,12 +624,12 @@ func (s *Service) CashFlow(ctx context.Context, q *generated.Queries, userID uui
 // CashFlowForecast estimates next month's cash flow from up to three completed
 // historical months plus unpaid invoices due in that month.
 func (s *Service) CashFlowForecast(ctx context.Context, q *generated.Queries, userID uuid.UUID) (CashFlowForecastDTO, error) {
-	loc := s.location(ctx, q, userID)
+	loc, paydayDay := s.periodPrefs(ctx, q, userID)
 	now := s.Now()
 	nowLocal := now.In(loc)
-	curr := period.CurrentMonth(loc, now)
-	next := period.Shift(curr, 1, loc)
-	histStart := period.Shift(curr, -3, loc)
+	curr := period.CurrentCycle(loc, now, paydayDay)
+	next := period.ShiftCycle(curr, 1, loc, paydayDay)
+	histStart := period.ShiftCycle(curr, -3, loc, paydayDay)
 
 	var (
 		rows    []generated.GetMonthlyTotalsRow
@@ -700,16 +750,27 @@ func (s *Service) resolvePeriod(ctx context.Context, q *generated.Queries, userI
 }
 
 func (s *Service) resolvePeriodAndLoc(ctx context.Context, q *generated.Queries, userID uuid.UUID, raw string) (period.Range, *time.Location, error) {
-	tz, err := s.UserTimezone(ctx, q, userID)
+	r, loc, _, err := s.resolvePeriodPrefs(ctx, q, userID, raw)
+	return r, loc, err
+}
+
+func (s *Service) resolvePeriodPrefs(ctx context.Context, q *generated.Queries, userID uuid.UUID, raw string) (period.Range, *time.Location, int, error) {
+	loc, paydayDay, err := s.UserPeriodPrefs(ctx, q, userID)
 	if err != nil {
-		return period.Range{}, nil, err
+		return period.Range{}, nil, 1, err
 	}
-	loc := period.Location(tz)
-	r, err := period.Parse(raw, loc, s.Now())
+	r, err := period.ParseWithPayday(raw, loc, s.Now(), paydayDay)
 	if err != nil {
-		return period.Range{}, nil, Invalid("period", err.Error())
+		return period.Range{}, nil, 1, Invalid("period", err.Error())
 	}
-	return r, loc, nil
+	return r, loc, paydayDay, nil
+}
+
+func previousPeriod(r period.Range, loc *time.Location, paydayDay int) period.Range {
+	if paydayDay > 1 && r.StartDate.In(loc).Day() == paydayDay && r.EndDate.In(loc).Day() == paydayDay {
+		return period.ShiftCycle(r, -1, loc, paydayDay)
+	}
+	return period.Shift(r, -1, loc)
 }
 
 // periodSummary returns just income/expense/net for a period without loading
@@ -826,11 +887,17 @@ func medianAbsoluteDeviation(values []int64, median int64) float64 {
 	return float64(medianInt64(deviations))
 }
 
+// periodPrefs resolves the user's timezone and payday cycle day, defaulting to Asia/Jakarta and day 1.
+func (s *Service) periodPrefs(ctx context.Context, q *generated.Queries, userID uuid.UUID) (*time.Location, int) {
+	loc, paydayDay, err := s.UserPeriodPrefs(ctx, q, userID)
+	if err != nil {
+		return period.Location("Asia/Jakarta"), 1
+	}
+	return loc, paydayDay
+}
+
 // location resolves the user's timezone for period calculations.
 func (s *Service) location(ctx context.Context, q *generated.Queries, userID uuid.UUID) *time.Location {
-	tz, err := s.UserTimezone(ctx, q, userID)
-	if err != nil {
-		return period.Location("Asia/Jakarta")
-	}
-	return period.Location(tz)
+	loc, _ := s.periodPrefs(ctx, q, userID)
+	return loc
 }

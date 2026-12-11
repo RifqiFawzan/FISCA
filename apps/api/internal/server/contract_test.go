@@ -358,7 +358,9 @@ func TestContractMatchesLiveAPI(t *testing.T) {
 	me := call(http.MethodGet, "/api/v1/me", "/api/v1/me", nil, "", http.StatusOK)
 	_ = me
 	call(http.MethodPatch, "/api/v1/me", "/api/v1/me",
-		map[string]any{"displayName": "Contract Tester"}, "", http.StatusOK)
+		map[string]any{"displayName": "Contract Tester", "paydayDay": 16}, "", http.StatusOK)
+	call(http.MethodPatch, "/api/v1/me", "/api/v1/me",
+		map[string]any{"paydayDay": 1}, "", http.StatusOK)
 
 	// --- categories ----------------------------------------------------------
 	call(http.MethodGet, "/api/v1/categories", "/api/v1/categories", nil, "", http.StatusOK)

@@ -115,17 +115,30 @@ export function ProfileView() {
               </CardBody>
             </Card>
 
-            <Card className="hidden xl:block">
+            <Card>
               <CardHeader
                 title="Preferensi regional"
-                description="Mata uang, locale, dan zona waktu akun."
+                description="Mata uang, siklus bulanan, locale, dan zona waktu."
                 icon={<Globe className="size-5" />}
+                action={
+                  <Button size="sm" variant="secondary" onClick={() => setProfileOpen(true)}>
+                    Atur
+                  </Button>
+                }
               />
               <CardBody>
                 <dl className="space-y-2.5 text-sm">
                   <div className="flex items-center justify-between gap-3 rounded-lg border border-line bg-surface-low px-3 py-2.5">
                     <dt className="text-muted">Mata uang utama</dt>
                     <dd className="financial font-semibold">{data.me.baseCurrency}</dd>
+                  </div>
+                  <div className="flex items-center justify-between gap-3 rounded-lg border border-line bg-surface-low px-3 py-2.5">
+                    <dt className="text-muted">Siklus bulanan</dt>
+                    <dd className="financial font-semibold">
+                      {data.me.paydayDay > 1
+                        ? `Mulai tgl ${data.me.paydayDay}`
+                        : "Tgl 1 (kalender)"}
+                    </dd>
                   </div>
                   <div className="flex items-center justify-between gap-3 rounded-lg border border-line bg-surface-low px-3 py-2.5">
                     <dt className="text-muted">Format locale</dt>
@@ -273,13 +286,14 @@ export function ProfileView() {
         }}
       />
       <EditProfileSheet
-        key={data?.me.id ?? "profile"}
+        key={`${data?.me.id ?? "profile"}:${data?.me.paydayDay ?? 1}:${data?.me.timezone ?? ""}:${data?.me.displayName ?? ""}`}
         open={profileOpen}
         onClose={() => setProfileOpen(false)}
         initial={{
           displayName: data?.me.displayName ?? "",
           timezone: data?.me.timezone ?? "Asia/Jakarta",
           locale: data?.me.locale ?? "id-ID",
+          paydayDay: data?.me.paydayDay ?? 1,
         }}
         onSaved={() => {
           setProfileOpen(false);
@@ -402,17 +416,22 @@ function EditProfileSheet({
 }: {
   open: boolean;
   onClose: () => void;
-  initial: { displayName: string; timezone: string; locale: string };
+  initial: { displayName: string; timezone: string; locale: string; paydayDay: number };
   onSaved: () => void;
 }) {
   const [displayName, setDisplayName] = useState(initial.displayName);
   const [timezone, setTimezone] = useState(initial.timezone);
+  const [paydayDay, setPaydayDay] = useState(String(initial.paydayDay));
   const save = useAction();
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     const result = await save.run(() =>
-      api.me.update({ displayName: displayName.trim(), timezone }),
+      api.me.update({
+        displayName: displayName.trim(),
+        timezone,
+        paydayDay: Number(paydayDay),
+      }),
     );
     if (result) onSaved();
   }
@@ -429,6 +448,20 @@ function EditProfileSheet({
             <option value="Asia/Makassar">Asia/Makassar (WITA)</option>
             <option value="Asia/Jayapura">Asia/Jayapura (WIT)</option>
             <option value="UTC">UTC</option>
+          </Select>
+        </Field>
+        <Field
+          label="Tanggal mulai siklus / gajian"
+          hint="Contoh: tanggal 16 untuk siklus 16 ke 15"
+          htmlFor="profile-payday"
+        >
+          <Select id="profile-payday" value={paydayDay} onChange={(e) => setPaydayDay(e.target.value)}>
+            <option value="1">Tanggal 1 (mengikuti bulan kalender)</option>
+            {Array.from({ length: 27 }, (_, index) => index + 2).map((day) => (
+              <option key={day} value={String(day)}>
+                Tanggal {day}
+              </option>
+            ))}
           </Select>
         </Field>
         {save.error ? <Alert tone="error">{save.error}</Alert> : null}

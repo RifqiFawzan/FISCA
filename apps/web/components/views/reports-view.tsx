@@ -16,15 +16,17 @@ import {
 import { PageHeader } from "@/components/ui/page-header";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { Alert, RetryButton, Skeleton } from "@/components/ui/feedback";
-import { Segmented, PERIOD_OPTIONS } from "@/components/ui/segmented";
+import { Segmented, periodOptionsFor } from "@/components/ui/segmented";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Badge } from "@/components/ui/progress";
+import { BurnRateCard } from "@/components/finance/burn-rate-card";
 import { TransactionList } from "@/components/finance/transaction-row";
 
 export function ReportsView() {
   const [period, setPeriod] = useState("this_month");
 
   const summary = useApi(() => api.analytics.summary(period), `reports:summary:${period}`);
+  const me = useApi(() => api.me.get(), "me", { staleTimeMs: 60_000 });
   const cashFlow = useApi(
     () => api.analytics.cashFlow({ period, bucket: "day" }),
     `reports:cashflow:${period}`,
@@ -64,6 +66,8 @@ export function ReportsView() {
   const fcData = forecast.data;
   const largestData = largest.data;
   const unusualData = unusual.data;
+  const paydayDay = me.data?.paydayDay ?? sumData?.burnRate?.paydayDay ?? 1;
+  const periodOptions = periodOptionsFor(paydayDay);
 
   const savingsRate =
     sumData && sumData.summary.income > 0
@@ -88,7 +92,7 @@ export function ReportsView() {
           <Segmented
             value={period}
             onChange={setPeriod}
-            options={PERIOD_OPTIONS}
+            options={periodOptions}
             size="sm"
             className="max-lg:hidden"
           />
@@ -98,7 +102,7 @@ export function ReportsView() {
       <Segmented
         value={period}
         onChange={setPeriod}
-        options={PERIOD_OPTIONS}
+        options={periodOptions}
         size="sm"
         className="w-full sm:w-auto lg:hidden"
       />
@@ -160,6 +164,8 @@ export function ReportsView() {
               </CardBody>
             </Card>
           </div>
+
+          {sumData.burnRate ? <BurnRateCard data={sumData.burnRate} /> : null}
 
           <div className="grid grid-cols-1 gap-5 xl:grid-cols-12 xl:items-start">
             <div className="flex min-w-0 flex-col gap-5 xl:col-span-8">

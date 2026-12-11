@@ -23,16 +23,23 @@ func (s *Service) budgetWarnings(
 	categoryID pgtype.UUID,
 	occurredAt time.Time,
 ) ([]Warning, error) {
-	tz, err := s.UserTimezone(ctx, q, userID)
+	loc, paydayDay, err := s.UserPeriodPrefs(ctx, q, userID)
 	if err != nil {
 		return nil, err
 	}
-	r := period.MonthOf(occurredAt, period.Location(tz))
+	r := period.CycleOf(occurredAt, loc, paydayDay)
 
 	budget, err := q.GetBudgetForPeriod(ctx, generated.GetBudgetForPeriodParams{
 		UserID:      pgUUIDValue(userID),
 		PeriodStart: dateValue(r.StartDate),
 	})
+	if errors.Is(err, pgx.ErrNoRows) && paydayDay > 1 {
+		cal := period.MonthOf(occurredAt, loc)
+		budget, err = q.GetBudgetForPeriod(ctx, generated.GetBudgetForPeriodParams{
+			UserID:      pgUUIDValue(userID),
+			PeriodStart: dateValue(cal.StartDate),
+		})
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return []Warning{}, nil
 	}

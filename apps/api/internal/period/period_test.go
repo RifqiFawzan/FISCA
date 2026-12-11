@@ -246,3 +246,112 @@ func TestParseInclusiveDateRanges(t *testing.T) {
 		}
 	}
 }
+
+func TestNormalizePayday(t *testing.T) {
+	cases := []struct {
+		in   int
+		want int
+	}{
+		{0, 1},
+		{-5, 1},
+		{1, 1},
+		{16, 16},
+		{28, 28},
+		{29, 1},
+		{31, 1},
+	}
+	for _, tc := range cases {
+		if got := NormalizePayday(tc.in); got != tc.want {
+			t.Errorf("NormalizePayday(%d) = %d, want %d", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestPaydayCycleRanges(t *testing.T) {
+	loc := jakarta(t)
+
+	t.Run("default_payday_1_matches_calendar_month", func(t *testing.T) {
+		now := time.Date(2026, time.December, 11, 14, 0, 0, 0, loc)
+		got, err := ParseWithPayday("this_month", loc, now, 1)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got.Key != "2026-12" || got.Label != "Desember 2026" {
+			t.Errorf("got (%q, %q), want (2026-12, Desember 2026)", got.Key, got.Label)
+		}
+	})
+
+	t.Run("before_payday_16_spans_prev_16_to_curr_15", func(t *testing.T) {
+		now := time.Date(2026, time.December, 11, 14, 0, 0, 0, loc)
+		got, err := ParseWithPayday("this_month", loc, now, 16)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		wantStart := time.Date(2026, time.November, 16, 0, 0, 0, 0, loc)
+		wantEnd := time.Date(2026, time.December, 16, 0, 0, 0, 0, loc)
+		if !got.Start.In(loc).Equal(wantStart) || !got.End.In(loc).Equal(wantEnd) {
+			t.Fatalf("range = [%s, %s), want [%s, %s)", got.Start.In(loc), got.End.In(loc), wantStart, wantEnd)
+		}
+		if got.Key != "2026-11-16..2026-12-15" {
+			t.Errorf("key = %q, want 2026-11-16..2026-12-15", got.Key)
+		}
+		if got.Label != "16 November - 15 Desember 2026" {
+			t.Errorf("label = %q, want 16 November - 15 Desember 2026", got.Label)
+		}
+		if now.Before(got.Start) || !now.Before(got.End) {
+			t.Errorf("now %s outside [%s, %s)", now, got.Start, got.End)
+		}
+
+		last, err := ParseWithPayday("last_month", loc, now, 16)
+		if err != nil {
+			t.Fatalf("last_month error: %v", err)
+		}
+		if last.Key != "2026-10-16..2026-11-15" {
+			t.Errorf("last_month key = %q, want 2026-10-16..2026-11-15", last.Key)
+		}
+
+		next, err := ParseWithPayday("next_month", loc, now, 16)
+		if err != nil {
+			t.Fatalf("next_month error: %v", err)
+		}
+		if next.Key != "2026-12-16..2027-01-15" {
+			t.Errorf("next_month key = %q, want 2026-12-16..2027-01-15", next.Key)
+		}
+	})
+
+	t.Run("on_payday_16_starts_new_cycle", func(t *testing.T) {
+		now := time.Date(2026, time.December, 16, 0, 5, 0, 0, loc)
+		got := CurrentCycle(loc, now, 16)
+		if got.Key != "2026-12-16..2027-01-15" {
+			t.Errorf("key = %q, want 2026-12-16..2027-01-15", got.Key)
+		}
+	})
+
+	t.Run("february_and_year_crossovers", func(t *testing.T) {
+		febNow := time.Date(2026, time.March, 10, 9, 0, 0, 0, loc)
+		febCycle := CycleOf(febNow, loc, 16)
+		if febCycle.Key != "2026-02-16..2026-03-15" {
+			t.Errorf("feb crossover key = %q, want 2026-02-16..2026-03-15", febCycle.Key)
+		}
+		if days := int(febCycle.End.Sub(febCycle.Start).Hours() / 24); days != 28 {
+			t.Errorf("feb cycle span = %d days, want 28", days)
+		}
+
+		janNow := time.Date(2027, time.January, 10, 9, 0, 0, 0, loc)
+		janCycle := CurrentCycle(loc, janNow, 16)
+		if janCycle.Key != "2026-12-16..2027-01-15" {
+			t.Errorf("year crossover key = %q, want 2026-12-16..2027-01-15", janCycle.Key)
+		}
+		if janCycle.Label != "16 Desember 2026 - 15 Januari 2027" {
+			t.Errorf("year crossover label = %q", janCycle.Label)
+		}
+
+		explicit, err := ParseWithPayday("2026-11", loc, janNow, 16)
+		if err != nil {
+			t.Fatalf("explicit YYYY-MM error: %v", err)
+		}
+		if explicit.Key != "2026-11" || explicit.Label != "November 2026" {
+			t.Errorf("explicit 2026-11 = (%q, %q), want calendar month", explicit.Key, explicit.Label)
+		}
+	})
+}

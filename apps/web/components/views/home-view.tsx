@@ -23,10 +23,11 @@ import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Alert, RetryButton, Skeleton } from "@/components/ui/feedback";
 import { Progress, toneForPercent } from "@/components/ui/progress";
-import { Segmented, PERIOD_OPTIONS } from "@/components/ui/segmented";
+import { Segmented, periodOptionsFor } from "@/components/ui/segmented";
 import { KpiCard } from "@/components/ui/kpi-card";
 import { Sheet } from "@/components/ui/sheet";
 import { EmptyState } from "@/components/ui/empty-state";
+import { BurnRateCard } from "@/components/finance/burn-rate-card";
 import { TransactionList } from "@/components/finance/transaction-row";
 import { TransactionTable } from "@/components/finance/transaction-table";
 import { TransactionForm } from "@/components/finance/transaction-form";
@@ -66,6 +67,8 @@ export function HomeView() {
   }
 
   const data = dashboard.data;
+  const paydayDay = me.data?.paydayDay ?? data?.burnRate?.paydayDay ?? 1;
+  const periodOptions = periodOptionsFor(paydayDay);
   const totalBalance = (data?.accounts ?? []).reduce((sum, a) => sum + a.balance, 0);
   const budget = data?.budget;
   const exceededBudgetCategories = budget?.categories.filter((category) => category.status === "exceeded") ?? [];
@@ -120,7 +123,7 @@ export function HomeView() {
               <Segmented
                 value={period}
                 onChange={setPeriod}
-                options={PERIOD_OPTIONS}
+                options={periodOptions}
                 size="sm"
                 className="max-lg:hidden"
               />
@@ -138,7 +141,7 @@ export function HomeView() {
       <Segmented
         value={period}
         onChange={setPeriod}
-        options={PERIOD_OPTIONS}
+        options={periodOptions}
         size="sm"
         className="w-full sm:w-auto lg:hidden"
       />
@@ -248,9 +251,12 @@ export function HomeView() {
 
           <div className="grid grid-cols-1 gap-6 xl:grid-cols-12 xl:items-start">
             <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-2 xl:col-span-8 xl:grid-cols-1 xl:gap-6">
+              {data.burnRate ? (
+                <BurnRateCard data={data.burnRate} className="lg:col-span-2 xl:col-span-1" />
+              ) : null}
               <Card>
                 <CardHeader
-                  title="Budget bulan ini"
+                  title={paydayDay > 1 ? "Budget siklus ini" : "Budget bulan ini"}
                   description={data.budget ? `Batas ${formatIDR(data.budget.overallLimit)}` : undefined}
                   action={
                     <Link href="/budget" className="inline-flex min-h-11 min-w-11 items-center text-xs font-semibold text-primary hover:underline">

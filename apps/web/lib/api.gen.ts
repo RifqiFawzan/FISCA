@@ -2336,6 +2336,7 @@ export interface components {
             timezone: string;
             locale: string;
             baseCurrency: string;
+            paydayDay: number;
             /** Format: date-time */
             onboardedAt: string | null;
             /** Format: date-time */
@@ -2345,6 +2346,7 @@ export interface components {
             displayName?: string;
             timezone?: string;
             locale?: string;
+            paydayDay?: number;
             completeOnboarding?: boolean;
         };
         Account: {
@@ -2608,6 +2610,36 @@ export interface components {
             monthlyTrend: components["schemas"]["MonthlyTotal"][];
             budget: components["schemas"]["Budget"] | null;
             weeklySpendingPlan?: components["schemas"]["WeeklySpendingPlan"];
+            burnRate?: components["schemas"]["BurnRate"];
+        };
+        BurnRate: {
+            period: components["schemas"]["Period"];
+            paydayDay: number;
+            /** Format: date */
+            nextPaydayDate: string;
+            totalDays: number;
+            daysElapsed: number;
+            daysRemaining: number;
+            /** Format: int64 */
+            currentBalance: number;
+            /** Format: int64 */
+            periodExpense: number;
+            /** Format: int64 */
+            scheduledPayables: number;
+            /** Format: int64 */
+            dailyBurnRate: number;
+            /** Format: int64 */
+            safeDailySpend: number;
+            /** Format: int64 */
+            projectedRemainingExpense: number;
+            /** Format: int64 */
+            projectedEndBalance: number;
+            daysUntilDepletion: number | null;
+            /** Format: date */
+            estimatedDepletionDate: string | null;
+            /** @enum {string} */
+            status: "safe" | "tight" | "deficit" | "no_spend";
+            basisNote: string;
         };
         WeeklySpendingPlan: {
             days: number;
@@ -2628,6 +2660,7 @@ export interface components {
             delta: components["schemas"]["Summary"];
             categories: components["schemas"]["CategorySpend"][];
             monthlyTrend: components["schemas"]["MonthlyTotal"][];
+            burnRate?: components["schemas"]["BurnRate"];
         };
         LargestTransactions: {
             period: components["schemas"]["Period"];

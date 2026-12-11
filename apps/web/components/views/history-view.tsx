@@ -23,7 +23,7 @@ import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Alert, RetryButton, Skeleton, Spinner } from "@/components/ui/feedback";
 import { Input, Field, Select } from "@/components/ui/field";
-import { Segmented, PERIOD_OPTIONS } from "@/components/ui/segmented";
+import { Segmented, periodOptionsFor } from "@/components/ui/segmented";
 import { KpiCard } from "@/components/ui/kpi-card";
 import { Sheet } from "@/components/ui/sheet";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -54,7 +54,9 @@ export function HistoryView() {
   const accounts = useApi(() => api.accounts.list(), "accounts");
   const categories = useApi(() => api.categories.list(), "categories");
   const dashboard = useApi(() => api.analytics.dashboard(period), `history-kpi:${period}`);
+  const me = useApi(() => api.me.get(), "me", { staleTimeMs: 60_000 });
   const create = useAction();
+  const periodOptions = periodOptionsFor(me.data?.paydayDay ?? 1);
 
   const searching = submittedQuery.trim().length > 0;
   const requestKey = `history:${type}:${period}:${searching}:${submittedQuery}:${nonce}`;
@@ -226,7 +228,7 @@ export function HistoryView() {
               value={period}
               onChange={setPeriod}
               size="sm"
-              options={PERIOD_OPTIONS}
+              options={periodOptions}
             />
           </div>
         ) : (

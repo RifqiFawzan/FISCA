@@ -3,6 +3,8 @@ package service
 import (
 	"testing"
 	"time"
+
+	"github.com/fisca-app/fisca/apps/api/internal/period"
 )
 
 func TestBuildWeeklySpendingPlanReservesUnpaidPayables(t *testing.T) {
@@ -18,7 +20,7 @@ func TestBuildWeeklySpendingPlanReservesUnpaidPayables(t *testing.T) {
 		{Direction: "receivable", DaysUntilDue: 2, Amount: 300_000},
 	}
 
-	got := buildWeeklySpendingPlan(budget, invoices, now, loc)
+	got := buildWeeklySpendingPlan(budget, invoices, period.CurrentMonth(loc, now), now, loc)
 	if got == nil {
 		t.Fatal("weekly plan is nil")
 	}
@@ -40,7 +42,7 @@ func TestBuildWeeklySpendingPlanStopsAtMonthEnd(t *testing.T) {
 	}
 	now := time.Date(2026, time.December, 29, 12, 0, 0, 0, loc)
 
-	got := buildWeeklySpendingPlan(&BudgetDTO{Remaining: 300_000}, nil, now, loc)
+	got := buildWeeklySpendingPlan(&BudgetDTO{Remaining: 300_000}, nil, period.CurrentMonth(loc, now), now, loc)
 	if got == nil {
 		t.Fatal("weekly plan is nil")
 	}
@@ -52,12 +54,29 @@ func TestBuildWeeklySpendingPlanStopsAtMonthEnd(t *testing.T) {
 	}
 }
 
+func TestBuildWeeklySpendingPlanFollowsPaydayCycle(t *testing.T) {
+	loc := period.Location("Asia/Jakarta")
+	now := time.Date(2026, time.December, 11, 12, 0, 0, 0, loc)
+	cycle := period.CurrentCycle(loc, now, 16)
+
+	got := buildWeeklySpendingPlan(&BudgetDTO{Remaining: 500_000}, nil, cycle, now, loc)
+	if got == nil {
+		t.Fatal("weekly plan is nil")
+	}
+	if got.Days != 5 || got.DaysRemainingInMonth != 5 {
+		t.Fatalf("plan days = %d/%d, want 5/5 (11..15 Dec before payday 16)", got.Days, got.DaysRemainingInMonth)
+	}
+	if got.SuggestedTotal != 500_000 || got.SuggestedDaily != 100_000 {
+		t.Fatalf("suggested = %d/%d, want 500000/100000", got.SuggestedTotal, got.SuggestedDaily)
+	}
+}
+
 func TestBuildWeeklySpendingPlanRequiresBudget(t *testing.T) {
 	loc, err := time.LoadLocation("Asia/Jakarta")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := buildWeeklySpendingPlan(nil, nil, time.Now(), loc); got != nil {
+	if got := buildWeeklySpendingPlan(nil, nil, period.Range{}, time.Now(), loc); got != nil {
 		t.Fatalf("plan without budget = %+v, want nil", got)
 	}
 }

@@ -2,10 +2,12 @@ package service
 
 import (
 	"time"
+
+	"github.com/fisca-app/fisca/apps/api/internal/period"
 )
 
 // WeeklySpendingPlanDTO carries a budget-backed spending pace for the rest of
-// the current month. It is absent when there is no active monthly budget.
+// the current period. It is absent when there is no active budget.
 type WeeklySpendingPlanDTO struct {
 	Days                 int   `json:"days"`
 	DaysRemainingInMonth int   `json:"daysRemainingInMonth"`
@@ -15,12 +17,23 @@ type WeeklySpendingPlanDTO struct {
 	SuggestedDaily       int64 `json:"suggestedDaily"`
 }
 
-func buildWeeklySpendingPlan(budget *BudgetDTO, invoices []InvoiceDTO, now time.Time, loc *time.Location) *WeeklySpendingPlanDTO {
+func buildWeeklySpendingPlan(budget *BudgetDTO, invoices []InvoiceDTO, cycle period.Range, now time.Time, loc *time.Location) *WeeklySpendingPlanDTO {
 	if budget == nil {
 		return nil
 	}
+	if loc == nil {
+		loc = period.Location("")
+	}
 	localNow := now.In(loc)
-	daysRemaining := time.Date(localNow.Year(), localNow.Month()+1, 0, 0, 0, 0, 0, loc).Day() - localNow.Day() + 1
+	today := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, loc)
+	var daysRemaining int
+	if !cycle.EndDate.IsZero() {
+		endLocal := cycle.EndDate.In(loc)
+		endDate := time.Date(endLocal.Year(), endLocal.Month(), endLocal.Day(), 0, 0, 0, 0, loc)
+		daysRemaining = calendarDaysBetween(today, endDate)
+	} else {
+		daysRemaining = time.Date(localNow.Year(), localNow.Month()+1, 0, 0, 0, 0, 0, loc).Day() - localNow.Day() + 1
+	}
 	if daysRemaining < 1 {
 		daysRemaining = 1
 	}

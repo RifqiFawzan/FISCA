@@ -12,7 +12,7 @@ import (
 )
 
 const getUserByID = `-- name: GetUserByID :one
-SELECT id, email, display_name, timezone, locale, base_currency, onboarded_at, created_at, updated_at, password_hash
+SELECT id, email, display_name, timezone, locale, base_currency, onboarded_at, created_at, updated_at, password_hash, payday_day
 FROM users
 WHERE id = $1
 `
@@ -31,6 +31,7 @@ func (q *Queries) GetUserByID(ctx context.Context, id pgtype.UUID) (User, error)
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.PasswordHash,
+		&i.PaydayDay,
 	)
 	return i, err
 }
@@ -50,15 +51,17 @@ const updateUserPreferences = `-- name: UpdateUserPreferences :one
 UPDATE users
 SET display_name = COALESCE($1, display_name),
     timezone     = COALESCE($2, timezone),
-    locale       = COALESCE($3, locale)
-WHERE id = $4
-RETURNING id, email, display_name, timezone, locale, base_currency, onboarded_at, created_at, updated_at, password_hash
+    locale       = COALESCE($3, locale),
+    payday_day   = COALESCE($4, payday_day)
+WHERE id = $5
+RETURNING id, email, display_name, timezone, locale, base_currency, onboarded_at, created_at, updated_at, password_hash, payday_day
 `
 
 type UpdateUserPreferencesParams struct {
 	DisplayName *string     `json:"display_name"`
 	Timezone    *string     `json:"timezone"`
 	Locale      *string     `json:"locale"`
+	PaydayDay   *int16      `json:"payday_day"`
 	ID          pgtype.UUID `json:"id"`
 }
 
@@ -67,6 +70,7 @@ func (q *Queries) UpdateUserPreferences(ctx context.Context, arg UpdateUserPrefe
 		arg.DisplayName,
 		arg.Timezone,
 		arg.Locale,
+		arg.PaydayDay,
 		arg.ID,
 	)
 	var i User
@@ -81,6 +85,7 @@ func (q *Queries) UpdateUserPreferences(ctx context.Context, arg UpdateUserPrefe
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.PasswordHash,
+		&i.PaydayDay,
 	)
 	return i, err
 }
@@ -92,7 +97,7 @@ ON CONFLICT (id) DO UPDATE
     SET email        = EXCLUDED.email,
         display_name = EXCLUDED.display_name,
         updated_at   = now()
-RETURNING id, email, display_name, timezone, locale, base_currency, onboarded_at, created_at, updated_at, password_hash
+RETURNING id, email, display_name, timezone, locale, base_currency, onboarded_at, created_at, updated_at, password_hash, payday_day
 `
 
 type UpsertUserParams struct {
@@ -115,6 +120,7 @@ func (q *Queries) UpsertUser(ctx context.Context, arg UpsertUserParams) (User, e
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.PasswordHash,
+		&i.PaydayDay,
 	)
 	return i, err
 }

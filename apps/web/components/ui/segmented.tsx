@@ -58,4 +58,17 @@ export const PERIOD_OPTIONS = [
   { value: "this_year", label: "Tahun ini" },
 ] as const;
 
+export function periodOptionsFor(paydayDay = 1): readonly SegmentOption<string>[] {
+  if (paydayDay > 1) {
+    return [
+      { value: "this_month", label: "Siklus ini" },
+      { value: "last_month", label: "Siklus lalu" },
+      { value: "30d", label: "30 hari" },
+      { value: "90d", label: "90 hari" },
+      { value: "this_year", label: "Tahun ini" },
+    ];
+  }
+  return PERIOD_OPTIONS;
+}
+
 export type PeriodValue = (typeof PERIOD_OPTIONS)[number]["value"] | string;

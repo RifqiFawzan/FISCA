@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/fisca-app/fisca/apps/api/internal/infrastructure/database/generated"
+	"github.com/fisca-app/fisca/apps/api/internal/period"
 )
 
 // UserDTO is the profile returned by GET /me.
@@ -18,6 +19,7 @@ type UserDTO struct {
 	Timezone     string  `json:"timezone"`
 	Locale       string  `json:"locale"`
 	BaseCurrency string  `json:"baseCurrency"`
+	PaydayDay    int32   `json:"paydayDay"`
 	OnboardedAt  *string `json:"onboardedAt"`
 	CreatedAt    string  `json:"createdAt"`
 }
@@ -171,6 +173,7 @@ func userDTO(u generated.User) UserDTO {
 		Timezone:     u.Timezone,
 		Locale:       u.Locale,
 		BaseCurrency: u.BaseCurrency,
+		PaydayDay:    int32(period.NormalizePayday(int(u.PaydayDay))),
 		OnboardedAt:  timePtr(u.OnboardedAt),
 		CreatedAt:    timestamp(u.CreatedAt).Format(time.RFC3339),
 	}

@@ -169,6 +169,7 @@ export type Budget = Schema["Budget"];
 export type BudgetProposal = Schema["BudgetProposal"];
 export type Period = Schema["Period"];
 export type MonthlyTotal = Schema["MonthlyTotal"];
+export type BurnRate = Schema["BurnRate"];
 export type Dashboard = Schema["Dashboard"];
 export type FinancialSummary = Schema["FinancialSummary"];
 export type LargestTransactions = Schema["LargestTransactions"];
@@ -248,6 +249,7 @@ export const api = {
       displayName?: string;
       timezone?: string;
       locale?: string;
+      paydayDay?: number;
       completeOnboarding?: boolean;
     }) => request<User>("/me", { method: "PATCH", body }),
   },

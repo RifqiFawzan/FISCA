@@ -205,6 +205,27 @@ func (s *Service) budgetForPeriod(ctx context.Context, q *generated.Queries, use
 		UserID:      pgUUIDValue(userID),
 		PeriodStart: dateValue(r.StartDate),
 	})
+	if errors.Is(err, pgx.ErrNoRows) && r.StartDate.Day() != 1 {
+		loc := r.StartDate.Location()
+		candidates := make([]time.Time, 0, 2)
+		now := s.Now()
+		if !now.Before(r.Start) && now.Before(r.End) {
+			candidates = append(candidates, period.MonthOf(now, loc).StartDate)
+		}
+		candidates = append(candidates,
+			period.MonthOf(r.EndDate.AddDate(0, 0, -1), loc).StartDate,
+			period.MonthOf(r.StartDate, loc).StartDate,
+		)
+		for _, start := range candidates {
+			budget, err = q.GetBudgetForPeriod(ctx, generated.GetBudgetForPeriodParams{
+				UserID:      pgUUIDValue(userID),
+				PeriodStart: dateValue(start),
+			})
+			if !errors.Is(err, pgx.ErrNoRows) {
+				break
+			}
+		}
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
