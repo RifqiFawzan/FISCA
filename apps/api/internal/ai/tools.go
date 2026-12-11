@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 )
 
@@ -91,20 +92,30 @@ func (c *Client) ChatWithTools(ctx context.Context, req ToolChatRequest) (ToolCh
 		toolChoice = "required"
 	}
 
-	temp, effort, maxTokens := modelCompletionParams(c.Model, 0.0)
-	wireReq := toolChatWireRequest{
-		Model:               c.Model,
-		Messages:            req.Messages,
-		Tools:               req.Tools,
-		ToolChoice:          toolChoice,
-		Temperature:         temp,
-		ReasoningEffort:     effort,
-		MaxCompletionTokens: maxTokens,
-	}
+	models := c.candidateModels()
+	var raw []byte
+	for idx, model := range models {
+		temp, effort, maxTokens := modelCompletionParams(model, 0.0)
+		wireReq := toolChatWireRequest{
+			Model:               model,
+			Messages:            req.Messages,
+			Tools:               req.Tools,
+			ToolChoice:          toolChoice,
+			Temperature:         temp,
+			ReasoningEffort:     effort,
+			MaxCompletionTokens: maxTokens,
+		}
 
-	raw, err := c.doChatCompletion(ctx, wireReq)
-	if err != nil {
-		return ToolChatResponse{}, err
+		var err error
+		raw, err = c.doChatCompletion(ctx, wireReq)
+		if err != nil {
+			if idx+1 < len(models) && ctx.Err() == nil && shouldFallbackModel(err) {
+				slog.WarnContext(ctx, "ai_model_fallback", "from", model, "to", models[idx+1], "error", err.Error())
+				continue
+			}
+			return ToolChatResponse{}, err
+		}
+		break
 	}
 
 	var parsed toolChatWireResponse

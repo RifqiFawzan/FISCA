@@ -52,10 +52,11 @@ type Client struct {
 	// BaseURL serves chat completions. STTBaseURL, when set, serves only the
 	// transcription endpoint so a local speech-to-text server can be used
 	// alongside a hosted chat model.
-	BaseURL    string
-	STTBaseURL string
-	Model      string
-	STT        string
+	BaseURL        string
+	STTBaseURL     string
+	Model          string
+	FallbackModels []string
+	STT            string
 	// SessionID is sent as x-opencode-session. OpenCode Go requires a stable
 	// session id for routing and prompt caching (console docs, "Where can I
 	// use it"); a fixed per-deployment value satisfies the requirement.
@@ -86,6 +87,46 @@ func New(apiKey, baseURL, sttBaseURL, model, stt, sessionID string, timeout time
 // Available reports whether the client can call the API.
 func (c *Client) Available() bool { return c != nil && c.APIKey != "" }
 
+// WithFallbackModels configures ordered fallback models used when a primary
+// model fails with a retryable provider error (429/503).
+func (c *Client) WithFallbackModels(models ...string) *Client {
+	if c == nil {
+		return nil
+	}
+	cleaned := make([]string, 0, len(models))
+	for _, m := range models {
+		if trimmed := strings.TrimSpace(m); trimmed != "" {
+			cleaned = append(cleaned, trimmed)
+		}
+	}
+	c.FallbackModels = cleaned
+	return c
+}
+
+func (c *Client) candidateModels() []string {
+	candidates := make([]string, 0, 1+len(c.FallbackModels))
+	seen := make(map[string]struct{}, 1+len(c.FallbackModels))
+	add := func(m string) {
+		trimmed := strings.TrimSpace(m)
+		if trimmed == "" {
+			return
+		}
+		if _, ok := seen[trimmed]; ok {
+			return
+		}
+		seen[trimmed] = struct{}{}
+		candidates = append(candidates, trimmed)
+	}
+	add(c.Model)
+	for _, m := range c.FallbackModels {
+		add(m)
+	}
+	if len(candidates) == 0 {
+		return []string{c.Model}
+	}
+	return candidates
+}
+
 // STTAvailable reports whether transcription can be attempted. A configured
 // local speech-to-text server needs no key, so it counts on its own.
 func (c *Client) STTAvailable() bool {
@@ -95,6 +136,24 @@ func (c *Client) STTAvailable() bool {
 type chatError struct {
 	Message string `json:"message"`
 	Type    string `json:"type"`
+}
+
+// ProviderError represents a non-2xx HTTP response from the AI provider.
+type ProviderError struct {
+	StatusCode int
+	Message    string
+}
+
+func (e *ProviderError) Error() string {
+	return fmt.Sprintf("ai provider %d: %s", e.StatusCode, e.Message)
+}
+
+func shouldFallbackModel(err error) bool {
+	var pe *ProviderError
+	if !errors.As(err, &pe) {
+		return false
+	}
+	return pe.StatusCode == http.StatusTooManyRequests || pe.StatusCode == http.StatusServiceUnavailable
 }
 
 func isGeminiThinkingModel(model string) bool {
@@ -150,7 +209,7 @@ func (c *Client) doChatCompletion(ctx context.Context, body any) ([]byte, error)
 	}
 
 	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("ai provider %d: %s", resp.StatusCode, extractProviderErrorMessage(data))
+		return nil, &ProviderError{StatusCode: resp.StatusCode, Message: extractProviderErrorMessage(data)}
 	}
 	return data, nil
 }

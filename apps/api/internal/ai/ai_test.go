@@ -22,6 +22,14 @@ func TestChatWithToolsSendsModelParameters(t *testing.T) {
 			model:      "gemini-flash-latest",
 			wantParams: map[string]any{"temperature": 0.0, "reasoning_effort": "low"},
 		},
+		{
+			model:      "gemini-3.5-flash-lite",
+			wantParams: map[string]any{"temperature": 0.0, "reasoning_effort": "low"},
+		},
+		{
+			model:      "gemini-3.1-flash-lite",
+			wantParams: map[string]any{"temperature": 0.0, "reasoning_effort": "low"},
+		},
 		{model: "gemini-2.0-flash", wantParams: map[string]any{"temperature": 0.0}},
 		{model: "gpt-6.2-astra"},
 		{model: "gpt-4o-mini", wantParams: map[string]any{"temperature": 0.0}},
@@ -300,6 +308,198 @@ func TestChatWithToolsPreservesExtraContentAndParsesArrayErrors(t *testing.T) {
 					t.Fatalf("err = %v, want substring %q", err, tc.want)
 				}
 			})
+		}
+	})
+}
+
+func TestChatWithToolsFallbackModels(t *testing.T) {
+	finishTool := []ToolDefinition{{
+		Type:     "function",
+		Function: ToolFunctionDef{Name: "finish", Parameters: map[string]any{"type": "object"}},
+	}}
+	finishBody := `{"choices":[{"message":{"role":"assistant","content":"","tool_calls":[{"id":"tc_ok","type":"function","function":{"name":"finish","arguments":"{}"}}]}}]}`
+
+	t.Run("429 falls back and recomputes completion params", func(t *testing.T) {
+		for _, tc := range []struct {
+			name            string
+			fallback        string
+			wantReasoning   bool
+			wantReasoningTo string
+		}{
+			{
+				name:          "gemini-3.5-flash-lite to gemini-2.0-flash omits reasoning_effort",
+				fallback:      "gemini-2.0-flash",
+				wantReasoning: false,
+			},
+			{
+				name:            "gemini-3.5-flash-lite to gemini-3.1-flash-lite sends reasoning_effort low",
+				fallback:        "gemini-3.1-flash-lite",
+				wantReasoning:   true,
+				wantReasoningTo: "low",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var seenModels []string
+				var retryBody map[string]any
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					var body map[string]any
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						t.Errorf("decode request: %v", err)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					model, _ := body["model"].(string)
+					seenModels = append(seenModels, model)
+					if len(seenModels) == 1 {
+						w.WriteHeader(http.StatusTooManyRequests)
+						_, _ = w.Write([]byte(`{"error":{"message":"rate limit exceeded"}}`))
+						return
+					}
+					retryBody = body
+					_, _ = w.Write([]byte(finishBody))
+				}))
+				defer server.Close()
+
+				client := New("test-key", server.URL, "", "gemini-3.5-flash-lite", "", "", 0).
+					WithFallbackModels(tc.fallback)
+				resp, err := client.ChatWithTools(context.Background(), ToolChatRequest{
+					Messages: []ToolMessage{{Role: "user", Content: "halo"}},
+					Tools:    finishTool,
+				})
+				if err != nil {
+					t.Fatalf("ChatWithTools() error = %v", err)
+				}
+				if len(resp.ToolCalls) != 1 || resp.ToolCalls[0].ID != "tc_ok" {
+					t.Fatalf("ToolCalls = %+v, want tc_ok", resp.ToolCalls)
+				}
+				if len(seenModels) != 2 || seenModels[0] != "gemini-3.5-flash-lite" || seenModels[1] != tc.fallback {
+					t.Fatalf("seenModels = %v, want [gemini-3.5-flash-lite %s]", seenModels, tc.fallback)
+				}
+				gotEffort, hasEffort := retryBody["reasoning_effort"]
+				if hasEffort != tc.wantReasoning || (tc.wantReasoning && gotEffort != tc.wantReasoningTo) {
+					t.Errorf("retry reasoning_effort = %v (present: %v), want %q (present: %v)", gotEffort, hasEffort, tc.wantReasoningTo, tc.wantReasoning)
+				}
+			})
+		}
+	})
+
+	t.Run("503 falls back and succeeds", func(t *testing.T) {
+		var seenModels []string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode request: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			model, _ := body["model"].(string)
+			seenModels = append(seenModels, model)
+			if len(seenModels) == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"error":{"message":"service unavailable"}}`))
+				return
+			}
+			_, _ = w.Write([]byte(finishBody))
+		}))
+		defer server.Close()
+
+		client := New("test-key", server.URL, "", "gemini-3.5-flash-lite", "", "", 0).
+			WithFallbackModels("gemini-3.1-flash-lite")
+		resp, err := client.ChatWithTools(context.Background(), ToolChatRequest{
+			Messages: []ToolMessage{{Role: "user", Content: "halo"}},
+			Tools:    finishTool,
+		})
+		if err != nil {
+			t.Fatalf("ChatWithTools() error = %v", err)
+		}
+		if len(resp.ToolCalls) != 1 || resp.ToolCalls[0].ID != "tc_ok" {
+			t.Fatalf("ToolCalls = %+v, want tc_ok", resp.ToolCalls)
+		}
+		if len(seenModels) != 2 || seenModels[0] != "gemini-3.5-flash-lite" || seenModels[1] != "gemini-3.1-flash-lite" {
+			t.Fatalf("seenModels = %v, want [gemini-3.5-flash-lite gemini-3.1-flash-lite]", seenModels)
+		}
+	})
+
+	t.Run("400 does not retry fallback", func(t *testing.T) {
+		requests := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests++
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"bad schema"}}`))
+		}))
+		defer server.Close()
+
+		client := New("test-key", server.URL, "", "gemini-3.5-flash-lite", "", "", 0).
+			WithFallbackModels("gemini-3.1-flash-lite")
+		_, err := client.ChatWithTools(context.Background(), ToolChatRequest{
+			Messages: []ToolMessage{{Role: "user", Content: "halo"}},
+			Tools:    finishTool,
+		})
+		if err == nil || !strings.Contains(err.Error(), "ai provider 400: bad schema") {
+			t.Fatalf("err = %v, want ai provider 400: bad schema", err)
+		}
+		if requests != 1 {
+			t.Errorf("requests = %d, want 1", requests)
+		}
+	})
+
+	t.Run("all models 429 returns final error", func(t *testing.T) {
+		var seenModels []string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode request: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			model, _ := body["model"].(string)
+			seenModels = append(seenModels, model)
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":{"message":"quota exhausted for ` + model + `"}}`))
+		}))
+		defer server.Close()
+
+		client := New("test-key", server.URL, "", "gemini-3.5-flash-lite", "", "", 0).
+			WithFallbackModels("gemini-3.1-flash-lite")
+		_, err := client.ChatWithTools(context.Background(), ToolChatRequest{
+			Messages: []ToolMessage{{Role: "user", Content: "halo"}},
+			Tools:    finishTool,
+		})
+		if err == nil || !strings.Contains(err.Error(), "ai provider 429: quota exhausted for gemini-3.1-flash-lite") {
+			t.Fatalf("err = %v, want final 429 error", err)
+		}
+		if len(seenModels) != 2 {
+			t.Errorf("requests = %d (%v), want 2", len(seenModels), seenModels)
+		}
+	})
+
+	t.Run("deduplicates primary and fallback models", func(t *testing.T) {
+		var seenModels []string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode request: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			model, _ := body["model"].(string)
+			seenModels = append(seenModels, model)
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":{"message":"rate limited"}}`))
+		}))
+		defer server.Close()
+
+		client := New("test-key", server.URL, "", "gemini-3.5-flash-lite", "", "", 0).
+			WithFallbackModels("gemini-3.5-flash-lite", " ", "gemini-3.1-flash-lite", "gemini-3.1-flash-lite")
+		_, err := client.ChatWithTools(context.Background(), ToolChatRequest{
+			Messages: []ToolMessage{{Role: "user", Content: "halo"}},
+			Tools:    finishTool,
+		})
+		if err == nil {
+			t.Fatal("expected error when all unique models return 429")
+		}
+		if len(seenModels) != 2 || seenModels[0] != "gemini-3.5-flash-lite" || seenModels[1] != "gemini-3.1-flash-lite" {
+			t.Errorf("seenModels = %v, want [gemini-3.5-flash-lite gemini-3.1-flash-lite]", seenModels)
 		}
 	})
 }

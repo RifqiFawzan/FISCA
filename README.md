@@ -113,7 +113,7 @@ dalam keadaan default.
 | `ALLOW_SIGNUP` | Default `0`; set `1` atau `true` untuk mengaktifkan signup API di lokal |
 | `OPENAI_API_KEY` | Kosong → asisten memakai heuristik lokal; STT tetap jalan bila `OPENAI_STT_BASE_URL` diisi, kalau tidak → `503 AI_UNAVAILABLE` |
 | `OPENAI_STT_BASE_URL` | Target transkripsi terpisah dari chat. Docker: `http://stt:8000/v1` (di-set compose); mode host: `http://localhost:9000/v1`. Kosong → memakai `OPENAI_BASE_URL` |
-| `OPENAI_MODEL`, `OPENAI_STT_MODEL`, `OPENAI_BASE_URL`, `AI_TIMEOUT_SECONDS` | Konfigurasi gateway AI. `OPENAI_STT_MODEL` harus sama dengan model yang terpasang di service `stt` |
+| `OPENAI_MODEL`, `OPENAI_FALLBACK_MODELS`, `OPENAI_STT_MODEL`, `OPENAI_BASE_URL`, `AI_TIMEOUT_SECONDS` | Konfigurasi gateway AI (`OPENAI_FALLBACK_MODELS` berisi model cadangan dipisah koma saat error 429/503). `OPENAI_STT_MODEL` harus sama dengan model yang terpasang di service `stt` |
 | `RATE_LIMIT_RPS`, `RATE_LIMIT_BURST` | Token bucket per user; AI/STT otomatis setengahnya |
 | `BUDGET_WARNING_THRESHOLD` | Ambang peringatan budget (default `0.8`) |
 | `NEXT_PUBLIC_API_BASE_URL` | Di-bake saat build image web |

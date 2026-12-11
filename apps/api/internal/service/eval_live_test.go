@@ -32,8 +32,16 @@ func liveEvalAIClient(t *testing.T) *ai.Client {
 		}
 	}
 
+	var fallbacks []string
+	for _, raw := range strings.Split(os.Getenv("OPENAI_FALLBACK_MODELS"), ",") {
+		if trimmed := strings.TrimSpace(raw); trimmed != "" {
+			fallbacks = append(fallbacks, trimmed)
+		}
+	}
+
 	return ai.New(apiKey, baseURL, "", model, "", sessionID,
-		time.Duration(timeoutSeconds*float64(time.Second)))
+		time.Duration(timeoutSeconds*float64(time.Second))).
+		WithFallbackModels(fallbacks...)
 }
 
 type pacedToolCaller struct {

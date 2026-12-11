@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/fisca-app/fisca/apps/api/internal/config"
@@ -101,4 +102,35 @@ func TestLoadRejectsInvalidBudgetThreshold(t *testing.T) {
 	if _, err := config.Load(); err == nil {
 		t.Fatal("expected an out-of-range threshold to be rejected")
 	}
+}
+
+func TestLoadOpenAIFallbackModels(t *testing.T) {
+	t.Run("unset or blank yields empty slice", func(t *testing.T) {
+		for _, raw := range []string{"", "   ,  "} {
+			t.Setenv("DATABASE_URL", testDatabaseURL)
+			t.Setenv("OPENAI_FALLBACK_MODELS", raw)
+
+			cfg, err := config.Load()
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if len(cfg.OpenAIFallbackModels) != 0 {
+				t.Fatalf("OpenAIFallbackModels = %v, want empty", cfg.OpenAIFallbackModels)
+			}
+		}
+	})
+
+	t.Run("comma separated trimmed values", func(t *testing.T) {
+		t.Setenv("DATABASE_URL", testDatabaseURL)
+		t.Setenv("OPENAI_FALLBACK_MODELS", " gemini-3.1-flash-lite , gemini-2.5-flash-lite ")
+
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		want := []string{"gemini-3.1-flash-lite", "gemini-2.5-flash-lite"}
+		if !reflect.DeepEqual(cfg.OpenAIFallbackModels, want) {
+			t.Fatalf("OpenAIFallbackModels = %v, want %v", cfg.OpenAIFallbackModels, want)
+		}
+	})
 }

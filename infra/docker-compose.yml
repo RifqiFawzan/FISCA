@@ -65,6 +65,7 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
       OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+      OPENAI_FALLBACK_MODELS: ${OPENAI_FALLBACK_MODELS:-}
       OPENAI_STT_MODEL: ${OPENAI_STT_MODEL:-Systran/faster-whisper-small}
       # Header x-opencode-session untuk endpoint OpenCode Go (lihat .env).
       # Namanya FISCA_AI_SESSION_ID agar tidak bentrok dengan variabel bawaan
