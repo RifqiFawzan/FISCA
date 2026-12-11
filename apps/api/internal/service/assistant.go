@@ -161,14 +161,13 @@ func (s *Service) HandleMessage(ctx context.Context, q *generated.Queries, userI
 			draftPending = true
 		}
 	}
-	if corr.match {
-		trace = []string{"correction"}
-	} else if !draftPending {
-		if isUpcomingSpendingAdvice(text) {
+	if !draftPending {
+		switch {
+		case isUpcomingSpendingAdvice(text):
 			intent = ai.Intent{Kind: "weekly_spending_advice"}
 			trace = []string{"intent", "weekly_spending_advice"}
-		} else if s.AI != nil && s.AI.Available() {
-			outcome, matched, toolErr := s.tryHandleDataQuestionWithTools(ctx, readQ, userID, convID, text)
+		case s.AI != nil && s.AI.Available():
+			outcome, matched, toolErr := s.tryHandleDataQuestionWithTools(ctx, readQ, userID, convID, text, wc)
 			if matched {
 				if toolErr == nil {
 					toolHandled = true
@@ -176,16 +175,24 @@ func (s *Service) HandleMessage(ctx context.Context, q *generated.Queries, userI
 					toolCard = outcome.Card
 					trace = outcome.Trace
 					toolMessages = outcome.Messages
+				} else if corr.match {
+					trace = []string{"tool_loop_fallback", "correction"}
 				} else {
 					intent, trace, groundingContext = s.interpretWithContextFallback(ctx, readQ, userID, convID, text)
 					trace = append([]string{"tool_loop_fallback"}, trace...)
 				}
+			} else if corr.match {
+				trace = []string{"correction"}
 			} else {
 				intent, trace, groundingContext = s.interpretWithContextFallback(ctx, readQ, userID, convID, text)
 			}
-		} else {
+		case corr.match:
+			trace = []string{"correction"}
+		default:
 			intent, trace, groundingContext = s.interpretWithContextFallback(ctx, readQ, userID, convID, text)
 		}
+	} else if corr.match {
+		trace = []string{"correction"}
 	}
 
 	var out AssistantResponse
@@ -215,10 +222,10 @@ func (s *Service) HandleMessage(ctx context.Context, q *generated.Queries, userI
 			card  Card
 			err   error
 		)
-		if corr.match {
-			reply, card, err = s.applyCorrection(ctx, txQ, userID, corr)
-		} else if toolHandled {
+		if toolHandled {
 			reply, card = toolReply, toolCard
+		} else if corr.match {
+			reply, card, err = s.applyCorrection(ctx, txQ, userID, corr)
 		} else {
 			draftReply, draftCard, handled, draftErr := s.tryResolveDraft(ctx, txQ, userID, conversation.ID, text, in.Source, wc)
 			if handled {
@@ -2123,7 +2130,7 @@ func draftStartsNewTopic(text string) bool {
 		"bulan depan",
 		// Pertanyaan/baru (cek saldo, hapus transaksi, cek transaksi) tidak
 		// boleh tertelan draft pencatatan yang masih menunggu.
-		"cek", "hapus", "saldo",
+		"cek", "hapus", "batalkan", "saldo",
 	} {
 		if strings.Contains(lower, marker) {
 			return true

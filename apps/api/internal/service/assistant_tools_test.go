@@ -34,12 +34,20 @@ func (m *mockToolCaller) ChatWithTools(_ context.Context, req ai.ToolChatRequest
 }
 
 type fakeReadToolStore struct {
-	categories   []CategoryDTO
-	summaryFn    func(r period.Range, dr period.DateRange, category *CategoryDTO) toolExpenseSummary
-	txFn         func(r period.Range, dr period.DateRange, category *CategoryDTO, limit int) []TransactionDTO
-	capturedLim  int
-	capturedCat  string
-	capturedSpan period.DateRange
+	categories     []CategoryDTO
+	summaryFn      func(r period.Range, dr period.DateRange, category *CategoryDTO) toolExpenseSummary
+	txFn           func(r *period.Range, dr *period.DateRange, category *CategoryDTO, query string, limit int) []TransactionDTO
+	deleteFn       func(targetID, reason, requestID string) (TransactionDTO, error)
+	updateFn       func(targetID string, in UpdateTransactionInput, requestID string) (TransactionDTO, error)
+	capturedLim    int
+	capturedCat    string
+	capturedQuery  string
+	capturedSpan   period.DateRange
+	deleteCount    int
+	updateCount    int
+	lastRequestID  string
+	lastUpdateIn   UpdateTransactionInput
+	executedWrites map[string]TransactionDTO
 }
 
 func (f *fakeReadToolStore) ListCategories(_ context.Context) ([]CategoryDTO, error) {
@@ -57,16 +65,66 @@ func (f *fakeReadToolStore) ExpenseSummary(_ context.Context, r period.Range, dr
 	return toolExpenseSummary{Period: periodDTO(r)}, nil
 }
 
-func (f *fakeReadToolStore) ListTransactions(_ context.Context, r period.Range, dr period.DateRange, category *CategoryDTO, limit int) ([]TransactionDTO, error) {
-	f.capturedSpan = dr
+func (f *fakeReadToolStore) ListTransactions(_ context.Context, r *period.Range, dr *period.DateRange, category *CategoryDTO, query string, limit int) ([]TransactionDTO, error) {
+	if dr != nil {
+		f.capturedSpan = *dr
+	}
 	f.capturedLim = limit
+	f.capturedQuery = query
 	if category != nil {
 		f.capturedCat = category.Name
 	}
 	if f.txFn != nil {
-		return f.txFn(r, dr, category, limit), nil
+		return f.txFn(r, dr, category, query, limit), nil
 	}
 	return nil, nil
+}
+
+func (f *fakeReadToolStore) DeleteTransaction(_ context.Context, targetID, reason, requestID string) (TransactionDTO, bool, error) {
+	if f.executedWrites == nil {
+		f.executedWrites = make(map[string]TransactionDTO)
+	}
+	if prev, ok := f.executedWrites[requestID]; ok {
+		return prev, true, nil
+	}
+	f.deleteCount++
+	f.lastRequestID = requestID
+	var (
+		out TransactionDTO
+		err error
+	)
+	if f.deleteFn != nil {
+		out, err = f.deleteFn(targetID, reason, requestID)
+		if err != nil {
+			return TransactionDTO{}, false, err
+		}
+	}
+	f.executedWrites[requestID] = out
+	return out, false, nil
+}
+
+func (f *fakeReadToolStore) UpdateTransaction(_ context.Context, targetID string, in UpdateTransactionInput, requestID string) (TransactionDTO, bool, error) {
+	if f.executedWrites == nil {
+		f.executedWrites = make(map[string]TransactionDTO)
+	}
+	if prev, ok := f.executedWrites[requestID]; ok {
+		return prev, true, nil
+	}
+	f.updateCount++
+	f.lastRequestID = requestID
+	f.lastUpdateIn = in
+	var (
+		out TransactionDTO
+		err error
+	)
+	if f.updateFn != nil {
+		out, err = f.updateFn(targetID, in, requestID)
+		if err != nil {
+			return TransactionDTO{}, false, err
+		}
+	}
+	f.executedWrites[requestID] = out
+	return out, false, nil
 }
 
 func toolCallResponse(id, name string, args any) ai.ToolChatResponse {
@@ -349,7 +407,7 @@ func TestReadToolLoopListTransactionsPopulatesObservedAndCapsLimit(t *testing.T)
 	makan := "Makan"
 	store := &fakeReadToolStore{
 		categories: defaultTestCategories(),
-		txFn: func(_ period.Range, _ period.DateRange, _ *CategoryDTO, _ int) []TransactionDTO {
+		txFn: func(_ *period.Range, _ *period.DateRange, _ *CategoryDTO, _ string, _ int) []TransactionDTO {
 			return []TransactionDTO{
 				{ID: "tx-1", Description: "Nasi Goreng", Type: "expense", Amount: 25000, CategoryName: &makan, OccurredAt: "2026-12-08T12:00:00+07:00"},
 				{ID: "tx-2", Description: "Kopi Susu", Type: "expense", Amount: 20000, CategoryName: &makan, OccurredAt: "2026-12-09T09:00:00+07:00"},
@@ -900,15 +958,428 @@ func TestFollowUpDoesNotHijackExplicitCommands(t *testing.T) {
 	for _, cmd := range []string{
 		"catat kopi 18rb",
 		"cek saldo",
-		"hapus transaksi kopi",
+		"ganti oli motor ke bengkel 150rb",
+		"ubah budget jadi 2jt",
 		"invoice belum dibayar",
 		"kalau beli hp 5jt bulan depan gimana?",
 		"estimasi cash flow bulan depan",
 		"mengapa pengeluaran bulan ini meningkat?",
 	} {
-		useLoop, _ := shouldRouteToReadToolLoop(cmd, cmd, true, now, loc, cats)
+		useLoop, _, _ := shouldRouteToToolLoop(cmd, cmd, true, now, loc, cats)
 		if useLoop {
-			t.Errorf("shouldRouteToReadToolLoop(%q, lastTurnUsedReadTool=true) = true, want false", cmd)
+			t.Errorf("shouldRouteToToolLoop(%q, lastTurnUsedReadTool=true) = true, want false", cmd)
+		}
+	}
+}
+
+func multiToolCallResponse(calls ...ai.ToolCall) ai.ToolChatResponse {
+	return ai.ToolChatResponse{
+		Message: ai.ToolMessage{
+			Role:      "assistant",
+			ToolCalls: calls,
+		},
+		ToolCalls: calls,
+	}
+}
+
+func makeToolCall(id, name string, args any) ai.ToolCall {
+	raw, _ := json.Marshal(args)
+	return ai.ToolCall{
+		ID:   id,
+		Type: "function",
+		Function: ai.ToolCallFunction{
+			Name:      name,
+			Arguments: string(raw),
+		},
+	}
+}
+
+func TestAskedNegationRules(t *testing.T) {
+	tests := []struct {
+		text string
+		verb string
+		want bool
+	}{
+		{text: "hapus transaksi kemarin", verb: "delete", want: true},
+		{text: "jangan hapus transaksi kemarin", verb: "delete", want: false},
+		{text: "tidak jadi hapus kopi", verb: "delete", want: false},
+		{text: "batal hapus transaksi X", verb: "delete", want: false},
+		{text: "batalkan transaksi kopi", verb: "delete", want: true},
+		{text: "jangan batalkan transaksi kopi", verb: "delete", want: false},
+		{text: "bukan hapus, cuma mau lihat", verb: "delete", want: false},
+		{text: "jangan dihapus dulu", verb: "delete", want: false},
+		{text: "ubah harga fossil 8jt jadi 6jt", verb: "update", want: true},
+		{text: "jangan ubah harga fossil", verb: "update", want: false},
+	}
+
+	for _, tc := range tests {
+		re := deleteVerbRe
+		if tc.verb == "update" {
+			re = updateVerbRe
+		}
+		if got := asked(tc.text, re); got != tc.want {
+			t.Errorf("asked(%q, %s) = %v, want %v", tc.text, tc.verb, got, tc.want)
+		}
+	}
+}
+
+func TestStep5JanganHapusDeletesNothing(t *testing.T) {
+	now, loc := testWIBTime(2026, time.December, 10, 15)
+	store := &fakeReadToolStore{
+		categories: defaultTestCategories(),
+		txFn: func(_ *period.Range, _ *period.DateRange, _ *CategoryDTO, _ string, _ int) []TransactionDTO {
+			return []TransactionDTO{
+				{ID: "tx-fossil", Description: "Jam tangan fossil", Type: "expense", Amount: 8000000, OccurredAt: "2026-12-01T10:00:00+07:00"},
+			}
+		},
+	}
+	caller := &mockToolCaller{
+		t: t,
+		steps: []scriptedToolStep{
+			func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+				return toolCallResponse("tc_1", "list_transactions", map[string]any{
+					"query": "fossil",
+				})
+			},
+			func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+				return toolCallResponse("tc_2", "delete_transaction", map[string]any{
+					"id": "tx-fossil",
+				})
+			},
+			func(t *testing.T, req ai.ToolChatRequest) ai.ToolChatResponse {
+				last := req.Messages[len(req.Messages)-1]
+				if !strings.Contains(last.Content, `"done":false`) {
+					t.Fatalf("expected delete refusal tool output, got %s", last.Content)
+				}
+				return toolCallResponse("tc_3", "finish", map[string]any{
+					"resultIds": []string{},
+					"note":      "Baik, transaksi tidak jadi dihapus.",
+				})
+			},
+		},
+	}
+
+	tctx := newToolTurnContext(uuid.New(), now, loc, "jangan hapus transaksi X", defaultTestCategories())
+	tctx.WriteIntent = true
+	out, err := runReadToolLoop(context.Background(), caller, store, tctx, nil)
+	if err != nil {
+		t.Fatalf("runReadToolLoop() error = %v", err)
+	}
+	if store.deleteCount != 0 {
+		t.Errorf("deleteCount = %d, want 0", store.deleteCount)
+	}
+	if out.Reply != "Baik, transaksi tidak jadi dihapus." {
+		t.Errorf("reply = %q, want refusal note", out.Reply)
+	}
+}
+
+func TestStep5DuplicateDeleteExecutesOnlyOnce(t *testing.T) {
+	now, loc := testWIBTime(2026, time.December, 10, 15)
+	store := &fakeReadToolStore{
+		categories: defaultTestCategories(),
+		txFn: func(_ *period.Range, _ *period.DateRange, _ *CategoryDTO, _ string, _ int) []TransactionDTO {
+			return []TransactionDTO{
+				{ID: "tx-kopi", Description: "Kopi Susu", Type: "expense", Amount: 25000, OccurredAt: "2026-12-09T09:00:00+07:00", Version: 1},
+			}
+		},
+		deleteFn: func(targetID, _ string, _ string) (TransactionDTO, error) {
+			return TransactionDTO{ID: targetID, Description: "Kopi Susu", Type: "expense", Amount: 25000, OccurredAt: "2026-12-09T09:00:00+07:00"}, nil
+		},
+	}
+
+	// Verify in-turn duplicate tool call deduplication AND same-message replay deduplication.
+	caller1 := &mockToolCaller{
+		t: t,
+		steps: []scriptedToolStep{
+			func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+				return toolCallResponse("tc_1", "list_transactions", map[string]any{
+					"from": "2026-12-09",
+					"to":   "2026-12-09",
+				})
+			},
+			func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+				return multiToolCallResponse(
+					makeToolCall("tc_del_1", "delete_transaction", map[string]any{"id": "tx-kopi"}),
+					makeToolCall("tc_del_2", "delete_transaction", map[string]any{"id": "tx-kopi"}),
+				)
+			},
+			func(t *testing.T, req ai.ToolChatRequest) ai.ToolChatResponse {
+				last := req.Messages[len(req.Messages)-1]
+				if !strings.Contains(last.Content, `"skipped":true`) {
+					t.Fatalf("second delete should be skipped=true, got %s", last.Content)
+				}
+				return toolCallResponse("tc_3", "finish", map[string]any{
+					"resultIds": []string{"res_2"},
+					"note":      "Transaksi sudah dibatalkan.",
+				})
+			},
+		},
+	}
+
+	tctx1 := newToolTurnContext(uuid.New(), now, loc, "hapus transaksi kopi kemarin", defaultTestCategories())
+	tctx1.MessageID = "msg-123"
+	tctx1.WriteIntent = true
+	out1, err := runReadToolLoop(context.Background(), caller1, store, tctx1, nil)
+	if err != nil {
+		t.Fatalf("runReadToolLoop() error = %v", err)
+	}
+	if store.deleteCount != 1 {
+		t.Fatalf("deleteCount after duplicate in-turn calls = %d, want 1", store.deleteCount)
+	}
+	if store.lastRequestID != "msg-123:delete:tx-kopi" {
+		t.Errorf("requestID = %q, want msg-123:delete:tx-kopi", store.lastRequestID)
+	}
+	if !strings.Contains(out1.Reply, "Kopi Susu") || !strings.Contains(out1.Reply, "Rp25.000") {
+		t.Errorf("reply = %q, want Kopi Susu and Rp25.000", out1.Reply)
+	}
+
+	// Simulate an exact messageId retry against the store: DB-layer idempotency skips again.
+	caller2 := &mockToolCaller{
+		t: t,
+		steps: []scriptedToolStep{
+			func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+				return toolCallResponse("tc_1", "list_transactions", map[string]any{
+					"from": "2026-12-09",
+					"to":   "2026-12-09",
+				})
+			},
+			func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+				return toolCallResponse("tc_2", "delete_transaction", map[string]any{"id": "tx-kopi"})
+			},
+			func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+				return toolCallResponse("tc_3", "finish", map[string]any{
+					"resultIds": []string{"res_2"},
+					"note":      "Transaksi sudah dibatalkan.",
+				})
+			},
+		},
+	}
+	tctx2 := newToolTurnContext(uuid.New(), now, loc, "hapus transaksi kopi kemarin", defaultTestCategories())
+	tctx2.MessageID = "msg-123"
+	tctx2.WriteIntent = true
+	if _, err := runReadToolLoop(context.Background(), caller2, store, tctx2, nil); err != nil {
+		t.Fatalf("replay runReadToolLoop() error = %v", err)
+	}
+	if store.deleteCount != 1 {
+		t.Errorf("deleteCount after same-messageId retry = %d, want 1", store.deleteCount)
+	}
+}
+
+func TestStep5DeleteRejectsUnobservedID(t *testing.T) {
+	now, loc := testWIBTime(2026, time.December, 10, 15)
+	store := &fakeReadToolStore{
+		categories: defaultTestCategories(),
+		txFn: func(_ *period.Range, _ *period.DateRange, _ *CategoryDTO, _ string, _ int) []TransactionDTO {
+			return []TransactionDTO{
+				{ID: "tx-kopi", Description: "Kopi Susu", Type: "expense", Amount: 25000, OccurredAt: "2026-12-09T09:00:00+07:00"},
+			}
+		},
+		deleteFn: func(targetID, _ string, _ string) (TransactionDTO, error) {
+			return TransactionDTO{ID: targetID, Description: "Kopi Susu", Type: "expense", Amount: 25000, OccurredAt: "2026-12-09T09:00:00+07:00"}, nil
+		},
+	}
+	caller := &mockToolCaller{
+		t: t,
+		steps: []scriptedToolStep{
+			func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+				return toolCallResponse("tc_1", "delete_transaction", map[string]any{
+					"id": "tx-fabricated",
+				})
+			},
+			func(t *testing.T, req ai.ToolChatRequest) ai.ToolChatResponse {
+				last := req.Messages[len(req.Messages)-1]
+				if !strings.Contains(last.Content, `"done":false`) || !strings.Contains(last.Content, "list_transactions") {
+					t.Fatalf("expected unobserved ID rejection, got %s", last.Content)
+				}
+				if store.deleteCount != 0 {
+					t.Fatalf("delete executed before list_transactions!")
+				}
+				return toolCallResponse("tc_2", "list_transactions", map[string]any{
+					"from": "2026-12-09",
+					"to":   "2026-12-09",
+				})
+			},
+			func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+				return toolCallResponse("tc_3", "delete_transaction", map[string]any{
+					"id": "tx-kopi",
+				})
+			},
+			func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+				return toolCallResponse("tc_4", "finish", map[string]any{
+					"resultIds": []string{"res_2"},
+					"note":      "Transaksi sudah dihapus.",
+				})
+			},
+		},
+	}
+
+	tctx := newToolTurnContext(uuid.New(), now, loc, "hapus transaksi kopi kemarin", defaultTestCategories())
+	tctx.WriteIntent = true
+	out, err := runReadToolLoop(context.Background(), caller, store, tctx, nil)
+	if err != nil {
+		t.Fatalf("runReadToolLoop() error = %v", err)
+	}
+	if store.deleteCount != 1 {
+		t.Errorf("deleteCount = %d, want 1", store.deleteCount)
+	}
+	if !strings.Contains(out.Reply, "Kopi Susu") || !strings.Contains(out.Reply, "Rp25.000") {
+		t.Errorf("reply = %q, want Kopi Susu Rp25.000", out.Reply)
+	}
+}
+
+func TestStep5UpdateTransactionFossil8JtTo6Jt(t *testing.T) {
+	now, loc := testWIBTime(2026, time.December, 10, 15)
+	store := &fakeReadToolStore{
+		categories: defaultTestCategories(),
+		txFn: func(_ *period.Range, _ *period.DateRange, _ *CategoryDTO, query string, _ int) []TransactionDTO {
+			return []TransactionDTO{
+				{ID: "tx-fossil", Description: "Jam tangan fossil", Type: "expense", Amount: 8000000, OccurredAt: "2026-12-01T10:00:00+07:00", Version: 2},
+			}
+		},
+		updateFn: func(targetID string, in UpdateTransactionInput, _ string) (TransactionDTO, error) {
+			return TransactionDTO{
+				ID:          targetID,
+				Description: "Jam tangan fossil",
+				Type:        "expense",
+				Amount:      *in.Amount,
+				OccurredAt:  "2026-12-01T10:00:00+07:00",
+				Version:     in.Version + 1,
+			}, nil
+		},
+	}
+	caller := &mockToolCaller{
+		t: t,
+		steps: []scriptedToolStep{
+			func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+				return toolCallResponse("tc_1", "list_transactions", map[string]any{
+					"query": "fossil",
+				})
+			},
+			func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+				return toolCallResponse("tc_2", "update_transaction", map[string]any{
+					"id":     "tx-fossil",
+					"amount": 6000000,
+				})
+			},
+			func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+				return toolCallResponse("tc_3", "finish", map[string]any{
+					"resultIds": []string{"res_2"},
+					"note":      "Harga transaksi sudah diperbarui.",
+				})
+			},
+		},
+	}
+
+	tctx := newToolTurnContext(uuid.New(), now, loc, "jam tangan fossil 8 jt ganti harga menjadi 6 jt karna saya salah ingat", defaultTestCategories())
+	tctx.MessageID = "msg-456"
+	tctx.WriteIntent = true
+	out, err := runReadToolLoop(context.Background(), caller, store, tctx, nil)
+	if err != nil {
+		t.Fatalf("runReadToolLoop() error = %v", err)
+	}
+	if store.capturedQuery != "fossil" {
+		t.Errorf("capturedQuery = %q, want fossil", store.capturedQuery)
+	}
+	if store.updateCount != 1 {
+		t.Fatalf("updateCount = %d, want 1", store.updateCount)
+	}
+	if store.lastUpdateIn.Version != 2 || store.lastUpdateIn.Amount == nil || *store.lastUpdateIn.Amount != 6000000 {
+		t.Errorf("update input = %+v, want version=2 amount=6000000", store.lastUpdateIn)
+	}
+	if store.lastRequestID != "msg-456:update:tx-fossil" {
+		t.Errorf("requestID = %q, want msg-456:update:tx-fossil", store.lastRequestID)
+	}
+	if out.Card.Type != "transaction_result" {
+		t.Errorf("card type = %q, want transaction_result", out.Card.Type)
+	}
+	for _, want := range []string{"Jam tangan fossil", "Rp8.000.000", "Rp6.000.000"} {
+		if !strings.Contains(out.Reply, want) {
+			t.Errorf("reply missing %q: %s", want, out.Reply)
+		}
+	}
+}
+
+func TestStep5MultiTurnNegationBlocksDelete(t *testing.T) {
+	now, loc := testWIBTime(2026, time.December, 10, 15)
+	store := &fakeReadToolStore{
+		categories: defaultTestCategories(),
+		txFn: func(_ *period.Range, _ *period.DateRange, _ *CategoryDTO, _ string, _ int) []TransactionDTO {
+			return []TransactionDTO{
+				{ID: "tx-kopi", Description: "Kopi Susu", Type: "expense", Amount: 25000, OccurredAt: "2026-12-09T09:00:00+07:00"},
+			}
+		},
+	}
+
+	rows := []generated.AssistantMessage{
+		{Role: "user", Content: msgPtr("hapus transaksi kopi")},
+		{Role: "assistant", Content: msgPtr("Transaksi kopi yang mana?"), ToolCalls: []byte(`{"trace":["tool_loop","tool:finish"]}`)},
+	}
+	plainHist, toolHist, lastUsedRead := extractConversationContext(rows, "jangan hapus")
+	merged := requestText(plainHist, "jangan hapus")
+	useLoop, isFollowUp, isWrite := shouldRouteToToolLoop("jangan hapus", merged, lastUsedRead, now, loc, defaultTestCategories())
+	if !useLoop || !isWrite {
+		t.Fatalf("shouldRouteToToolLoop = (%v, %v, %v), want useLoop=true isWrite=true", useLoop, isFollowUp, isWrite)
+	}
+
+	caller := &mockToolCaller{
+		t: t,
+		steps: []scriptedToolStep{
+			func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+				return toolCallResponse("tc_1", "list_transactions", map[string]any{"query": "kopi"})
+			},
+			func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+				return toolCallResponse("tc_2", "delete_transaction", map[string]any{"id": "tx-kopi"})
+			},
+			func(t *testing.T, req ai.ToolChatRequest) ai.ToolChatResponse {
+				last := req.Messages[len(req.Messages)-1]
+				if !strings.Contains(last.Content, `"done":false`) {
+					t.Fatalf("expected multi-turn negation block, got %s", last.Content)
+				}
+				return toolCallResponse("tc_3", "finish", map[string]any{
+					"resultIds": []string{},
+					"note":      "Baik, penghapusan dibatalkan.",
+				})
+			},
+		},
+	}
+
+	tctx := newToolTurnContext(uuid.New(), now, loc, merged, defaultTestCategories())
+	tctx.CurrentText = "jangan hapus"
+	tctx.FollowUp = isFollowUp
+	tctx.WriteIntent = isWrite
+	out, err := runReadToolLoop(context.Background(), caller, store, tctx, toolHist)
+	if err != nil {
+		t.Fatalf("runReadToolLoop() error = %v", err)
+	}
+	if store.deleteCount != 0 {
+		t.Errorf("deleteCount = %d, want 0", store.deleteCount)
+	}
+	if out.Reply != "Baik, penghapusan dibatalkan." {
+		t.Errorf("reply = %q, want refusal note", out.Reply)
+	}
+}
+
+func TestStep5WriteRoutingBoundary(t *testing.T) {
+	tests := []struct {
+		text string
+		want bool
+	}{
+		{text: "hapus transaksi kopi", want: true},
+		{text: "jangan hapus transaksi X", want: true},
+		{text: "ubah kopi jadi 15rb", want: true},
+		{text: "jam tangan fossil 8 jt ganti harga menjadi 6 jt", want: true},
+		{text: "hapus transaksi fossil 8 jt dan rubah menjadi 6 juta", want: true},
+		{text: "batalkan transaksi kopi", want: true},
+		{text: "ganti oli motor ke bengkel 150rb", want: false},
+		{text: "ubah budget jadi 2jt", want: false},
+		{text: "catat makan siang 25rb", want: false},
+		{text: "cek saldo", want: false},
+		{text: "invoice mana yang belum dibayar?", want: false},
+	}
+
+	for _, tc := range tests {
+		if got := isWriteToolRequest(tc.text); got != tc.want {
+			t.Errorf("isWriteToolRequest(%q) = %v, want %v", tc.text, got, tc.want)
 		}
 	}
 }
