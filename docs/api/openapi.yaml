@@ -661,6 +661,24 @@ paths:
                 additionalProperties: false
         '401': {$ref: '#/components/responses/Unauthorized'}
 
+  /api/v1/analytics/financial-health:
+    get:
+      tags: [analytics]
+      summary: Metrik kesehatan keuangan (runway dana darurat, rasio utang terhadap pemasukan, dan rasio tabungan)
+      responses:
+        '200':
+          description: Metrik kesehatan keuangan beserta asumsi dan keterbatasan
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data: {$ref: '#/components/schemas/FinancialHealth'}
+                  meta: {$ref: '#/components/schemas/Meta'}
+                additionalProperties: false
+        '401': {$ref: '#/components/responses/Unauthorized'}
+
   /api/v1/budgets:
     get:
       tags: [budgets]
@@ -1987,6 +2005,106 @@ components:
         estimatedIncome: {type: integer, format: int64}
         estimatedExpense: {type: integer, format: int64}
         estimatedNet: {type: integer, format: int64}
+        assumptions:
+          type: array
+          items: {type: string}
+        limitations:
+          type: array
+          items: {type: string}
+      additionalProperties: false
+
+    EmergencyFundMetric:
+      type: object
+      required:
+        - liquidBalance
+        - averageMonthlyExpense
+        - runwayMonths
+        - targetMonths
+        - recommendedFund
+        - shortfall
+        - expenseBasis
+        - cyclesAnalyzed
+        - status
+      properties:
+        liquidBalance: {type: integer, format: int64}
+        averageMonthlyExpense: {type: integer, format: int64}
+        runwayMonths: {type: number, nullable: true}
+        targetMonths: {type: integer}
+        recommendedFund: {type: integer, format: int64}
+        shortfall: {type: integer, format: int64}
+        expenseBasis: {type: string, enum: [historical_cycles, current_cycle_projected, none]}
+        cyclesAnalyzed: {type: integer}
+        status: {type: string, enum: [strong, adequate, low, critical, no_data]}
+      additionalProperties: false
+
+    DebtRatioMetric:
+      type: object
+      required:
+        - totalUnpaidPayables
+        - currentCyclePayables
+        - overduePayables
+        - unpaidPayableCount
+        - overduePayableCount
+        - averageMonthlyIncome
+        - debtToIncomeRatio
+        - healthyThreshold
+        - incomeBasis
+        - cyclesAnalyzed
+        - status
+      properties:
+        totalUnpaidPayables: {type: integer, format: int64}
+        currentCyclePayables: {type: integer, format: int64}
+        overduePayables: {type: integer, format: int64}
+        unpaidPayableCount: {type: integer}
+        overduePayableCount: {type: integer}
+        averageMonthlyIncome: {type: integer, format: int64}
+        debtToIncomeRatio: {type: number, nullable: true}
+        healthyThreshold: {type: number}
+        incomeBasis: {type: string, enum: [historical_cycles, current_cycle, none]}
+        cyclesAnalyzed: {type: integer}
+        status: {type: string, enum: [debt_free, healthy, caution, high, no_income, no_data]}
+      additionalProperties: false
+
+    SavingsRateMetric:
+      type: object
+      required:
+        - periodIncome
+        - periodExpense
+        - periodNet
+        - rate
+        - targetRate
+        - status
+      properties:
+        periodIncome: {type: integer, format: int64}
+        periodExpense: {type: integer, format: int64}
+        periodNet: {type: integer, format: int64}
+        rate: {type: number, nullable: true}
+        targetRate: {type: number}
+        status: {type: string, enum: [healthy, moderate, low, deficit, no_income]}
+      additionalProperties: false
+
+    FinancialHealth:
+      type: object
+      required:
+        - period
+        - paydayDay
+        - overallStatus
+        - sufficientData
+        - completedCycles
+        - emergencyFund
+        - debtRatio
+        - savingsRate
+        - assumptions
+        - limitations
+      properties:
+        period: {$ref: '#/components/schemas/Period'}
+        paydayDay: {type: integer, minimum: 1, maximum: 28}
+        overallStatus: {type: string, enum: [strong, fair, attention, critical, insufficient_data]}
+        sufficientData: {type: boolean}
+        completedCycles: {type: integer}
+        emergencyFund: {$ref: '#/components/schemas/EmergencyFundMetric'}
+        debtRatio: {$ref: '#/components/schemas/DebtRatioMetric'}
+        savingsRate: {$ref: '#/components/schemas/SavingsRateMetric'}
         assumptions:
           type: array
           items: {type: string}

@@ -55,6 +55,7 @@ func (h *Handler) Register(v1 *gin.RouterGroup) {
 	v1.GET("/analytics/spending-comparison", h.spendingComparison)
 	v1.GET("/analytics/cash-flow", h.cashFlow)
 	v1.GET("/analytics/cash-flow-forecast", h.cashFlowForecast)
+	v1.GET("/analytics/financial-health", h.financialHealth)
 
 	v1.GET("/budgets", h.listBudgets)
 	v1.POST("/budgets", h.createBudget)

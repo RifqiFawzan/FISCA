@@ -405,6 +405,7 @@ func TestContractMatchesLiveAPI(t *testing.T) {
 	call(http.MethodGet, "/api/v1/analytics/spending-comparison", "/api/v1/analytics/spending-comparison?period=this_month", nil, "", http.StatusOK)
 	call(http.MethodGet, "/api/v1/analytics/cash-flow", "/api/v1/analytics/cash-flow?period=this_month&bucket=day", nil, "", http.StatusOK)
 	call(http.MethodGet, "/api/v1/analytics/cash-flow-forecast", "/api/v1/analytics/cash-flow-forecast", nil, "", http.StatusOK)
+	call(http.MethodGet, "/api/v1/analytics/financial-health", "/api/v1/analytics/financial-health", nil, "", http.StatusOK)
 
 	// --- budgets -------------------------------------------------------------
 	call(http.MethodPost, "/api/v1/budgets", "/api/v1/budgets",

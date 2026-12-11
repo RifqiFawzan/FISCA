@@ -1152,6 +1152,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/analytics/financial-health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Metrik kesehatan keuangan (runway dana darurat, rasio utang terhadap pemasukan, dan rasio tabungan) */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Metrik kesehatan keuangan beserta asumsi dan keterbatasan */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            data: components["schemas"]["FinancialHealth"];
+                            meta: components["schemas"]["Meta"];
+                        };
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/budgets": {
         parameters: {
             query?: never;
@@ -2745,6 +2785,67 @@ export interface components {
             estimatedExpense: number;
             /** Format: int64 */
             estimatedNet: number;
+            assumptions: string[];
+            limitations: string[];
+        };
+        EmergencyFundMetric: {
+            /** Format: int64 */
+            liquidBalance: number;
+            /** Format: int64 */
+            averageMonthlyExpense: number;
+            runwayMonths: number | null;
+            targetMonths: number;
+            /** Format: int64 */
+            recommendedFund: number;
+            /** Format: int64 */
+            shortfall: number;
+            /** @enum {string} */
+            expenseBasis: "historical_cycles" | "current_cycle_projected" | "none";
+            cyclesAnalyzed: number;
+            /** @enum {string} */
+            status: "strong" | "adequate" | "low" | "critical" | "no_data";
+        };
+        DebtRatioMetric: {
+            /** Format: int64 */
+            totalUnpaidPayables: number;
+            /** Format: int64 */
+            currentCyclePayables: number;
+            /** Format: int64 */
+            overduePayables: number;
+            unpaidPayableCount: number;
+            overduePayableCount: number;
+            /** Format: int64 */
+            averageMonthlyIncome: number;
+            debtToIncomeRatio: number | null;
+            healthyThreshold: number;
+            /** @enum {string} */
+            incomeBasis: "historical_cycles" | "current_cycle" | "none";
+            cyclesAnalyzed: number;
+            /** @enum {string} */
+            status: "debt_free" | "healthy" | "caution" | "high" | "no_income" | "no_data";
+        };
+        SavingsRateMetric: {
+            /** Format: int64 */
+            periodIncome: number;
+            /** Format: int64 */
+            periodExpense: number;
+            /** Format: int64 */
+            periodNet: number;
+            rate: number | null;
+            targetRate: number;
+            /** @enum {string} */
+            status: "healthy" | "moderate" | "low" | "deficit" | "no_income";
+        };
+        FinancialHealth: {
+            period: components["schemas"]["Period"];
+            paydayDay: number;
+            /** @enum {string} */
+            overallStatus: "strong" | "fair" | "attention" | "critical" | "insufficient_data";
+            sufficientData: boolean;
+            completedCycles: number;
+            emergencyFund: components["schemas"]["EmergencyFundMetric"];
+            debtRatio: components["schemas"]["DebtRatioMetric"];
+            savingsRate: components["schemas"]["SavingsRateMetric"];
             assumptions: string[];
             limitations: string[];
         };

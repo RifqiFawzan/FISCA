@@ -20,6 +20,7 @@ import { Segmented, periodOptionsFor } from "@/components/ui/segmented";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Badge } from "@/components/ui/progress";
 import { BurnRateCard } from "@/components/finance/burn-rate-card";
+import { FinancialHealthCard } from "@/components/finance/financial-health-card";
 import { TransactionList } from "@/components/finance/transaction-row";
 
 export function ReportsView() {
@@ -36,6 +37,9 @@ export function ReportsView() {
     `reports:comparison:${period}`,
   );
   const forecast = useApi(() => api.analytics.cashFlowForecast(), "reports:forecast", {
+    staleTimeMs: 30_000,
+  });
+  const health = useApi(() => api.analytics.financialHealth(), "analytics:financial-health", {
     staleTimeMs: 30_000,
   });
   const largest = useApi(
@@ -123,7 +127,7 @@ export function ReportsView() {
         </Alert>
       ) : sumData ? (
         <>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 xl:grid-cols-4">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
             <SummaryCard
               label="Pemasukan"
               value={sumData.summary.income}
@@ -142,7 +146,7 @@ export function ReportsView() {
               delta={sumData.delta.net}
               tone={sumData.summary.net >= 0 ? "income" : "expense"}
             />
-            <Card className="hidden xl:block">
+            <Card>
               <CardBody>
                 <p className="text-xs font-medium text-muted">Rasio tabungan</p>
                 <p className="financial mt-1.5 text-xl font-bold sm:text-2xl">
@@ -166,6 +170,15 @@ export function ReportsView() {
           </div>
 
           {sumData.burnRate ? <BurnRateCard data={sumData.burnRate} /> : null}
+
+          <FinancialHealthCard
+            id="kesehatan-keuangan"
+            className="scroll-mt-6"
+            data={health.data}
+            loading={health.loading}
+            error={health.error}
+            onRetry={health.reload}
+          />
 
           <div className="grid grid-cols-1 gap-5 xl:grid-cols-12 xl:items-start">
             <div className="flex min-w-0 flex-col gap-5 xl:col-span-8">

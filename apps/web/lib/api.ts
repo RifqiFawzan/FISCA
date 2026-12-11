@@ -180,6 +180,10 @@ export type SpendingComparison = Schema["SpendingComparison"];
 export type CashFlowPoint = Schema["CashFlowPoint"];
 export type CashFlow = Schema["CashFlow"];
 export type CashFlowForecast = Schema["CashFlowForecast"];
+export type EmergencyFundMetric = Schema["EmergencyFundMetric"];
+export type DebtRatioMetric = Schema["DebtRatioMetric"];
+export type SavingsRateMetric = Schema["SavingsRateMetric"];
+export type FinancialHealth = Schema["FinancialHealth"];
 export type InvoiceDirection = Schema["InvoiceDirection"];
 export type InvoiceStatus = Schema["InvoiceStatus"];
 export type Invoice = Schema["Invoice"];
@@ -339,6 +343,7 @@ export const api = {
     cashFlow: (params: { period?: string; bucket?: string } = {}) =>
       request<CashFlow>(`/analytics/cash-flow${query(params)}`),
     cashFlowForecast: () => request<CashFlowForecast>("/analytics/cash-flow-forecast"),
+    financialHealth: () => request<FinancialHealth>("/analytics/financial-health"),
   },
 
   invoices: {

@@ -5,12 +5,16 @@ import { cn } from "@/lib/cn";
 export function Card({
   children,
   className,
+  id,
 }: {
   children: ReactNode;
   className?: string;
+  id?: string;
 }) {
   return (
-    <section className={cn("glass-panel rounded-xl", className)}>{children}</section>
+    <section id={id} className={cn("glass-panel rounded-xl", className)}>
+      {children}
+    </section>
   );
 }
 

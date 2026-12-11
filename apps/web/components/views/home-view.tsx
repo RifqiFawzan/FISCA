@@ -28,6 +28,7 @@ import { KpiCard } from "@/components/ui/kpi-card";
 import { Sheet } from "@/components/ui/sheet";
 import { EmptyState } from "@/components/ui/empty-state";
 import { BurnRateCard } from "@/components/finance/burn-rate-card";
+import { FinancialHealthCompactCard } from "@/components/finance/financial-health-card";
 import { TransactionList } from "@/components/finance/transaction-row";
 import { TransactionTable } from "@/components/finance/transaction-table";
 import { TransactionForm } from "@/components/finance/transaction-form";
@@ -46,6 +47,9 @@ export function HomeView() {
   const isDesktop = useIsDesktop();
 
   const dashboard = useApi(() => api.analytics.dashboard(period), `dashboard:${period}`);
+  const health = useApi(() => api.analytics.financialHealth(), "analytics:financial-health", {
+    staleTimeMs: 30_000,
+  });
   const me = useApi(() => api.me.get(), "me", { staleTimeMs: 60_000 });
   const categories = useApi(() => api.categories.list(), "categories", { staleTimeMs: 60_000 });
   const savings = useApi(() => api.savings.list(), "savings-home");
@@ -64,6 +68,7 @@ export function HomeView() {
     });
     setSheetOpen(false);
     dashboard.reload();
+    health.reload();
   }
 
   const data = dashboard.data;
@@ -379,6 +384,12 @@ export function HomeView() {
             </div>
 
             <div className="flex min-w-0 flex-col gap-6 xl:col-span-4">
+              <FinancialHealthCompactCard
+                data={health.data}
+                loading={health.loading}
+                error={health.error}
+                onRetry={health.reload}
+              />
               <Card>
                 <CardHeader
                   title="Tabungan"
