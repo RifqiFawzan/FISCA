@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/fisca-app/fisca/apps/api/internal/ai"
 	"github.com/fisca-app/fisca/apps/api/internal/infrastructure/database/generated"
@@ -75,10 +76,23 @@ type assistantToolStore interface {
 	CreateBudgetProposal(ctx context.Context, in CreateProposalInput, requestID string) (BudgetProposalDTO, bool, error)
 }
 
+type concurrentReadToolStore interface {
+	CanRunConcurrentReads() bool
+}
+
+func canRunConcurrentReadTools(store assistantToolStore) bool {
+	c, ok := store.(concurrentReadToolStore)
+	return ok && c.CanRunConcurrentReads()
+}
+
 type serviceToolStore struct {
 	s      *Service
 	q      *generated.Queries
 	userID uuid.UUID
+}
+
+func (st serviceToolStore) CanRunConcurrentReads() bool {
+	return st.s != nil && st.s.canRunConcurrentReads(st.q)
 }
 
 func (st serviceToolStore) ListCategories(ctx context.Context) ([]CategoryDTO, error) {
@@ -489,6 +503,47 @@ func (t *toolTurnContext) setAccounts(accounts []AccountDTO) {
 	}
 }
 
+func (t *toolTurnContext) forkForParallelRead(startNextID int) *toolTurnContext {
+	return &toolTurnContext{
+		UserID:           t.UserID,
+		MessageID:        t.MessageID,
+		Source:           t.Source,
+		Today:            t.Today,
+		Timezone:         t.Timezone,
+		PaydayDay:        t.PaydayDay,
+		Now:              t.Now,
+		Loc:              t.Loc,
+		CurrentText:      t.CurrentText,
+		RequestText:      t.RequestText,
+		FollowUp:         t.FollowUp,
+		WriteIntent:      t.WriteIntent,
+		Observed:         make(map[string]TransactionDTO),
+		Results:          make(map[string]toolResultEntry),
+		ExecutedWrites:   make(map[string]toolWriteRecord),
+		nextID:           startNextID,
+		categories:       t.categories,
+		categoriesLoaded: t.categoriesLoaded,
+		accounts:         t.accounts,
+		accountsLoaded:   t.accountsLoaded,
+	}
+}
+
+func (t *toolTurnContext) mergeParallelRead(sub *toolTurnContext) {
+	if sub == nil {
+		return
+	}
+	t.ReadCalls += sub.ReadCalls
+	for id, tx := range sub.Observed {
+		t.Observed[id] = tx
+	}
+	for id, res := range sub.Results {
+		t.Results[id] = res
+	}
+	if sub.nextID > t.nextID {
+		t.nextID = sub.nextID
+	}
+}
+
 type toolLoopOutcome struct {
 	Reply    string
 	Card     Card
@@ -819,6 +874,7 @@ func readToolSystemPrompt(today, tz string, paydayDay int, now time.Time, loc *t
 Aturan:
 - Untuk pertanyaan tentang data, SELALU panggil tool baca dulu.
 - Pilih tool baca sesuai domain: get_balances (saldo akun), get_budget_status (status/sisa budget), list_unpaid_invoices (invoice/tagihan belum lunas), get_cash_flow_forecast (proyeksi cash flow), get_burn_rate (burn rate harian, batas aman belanja harian, dan estimasi saldo akhir siklus/cukup sampai gajian), get_financial_health (kesehatan keuangan, dana darurat/runway, rasio utang/DTI, rasio tabungan), get_alerts (peringatan/alert cashflow, pengingat catat harian, tagihan & langganan jatuh tempo), compare_spending (kenapa pengeluaran naik/turun atau perbandingan periode), get_largest_transactions (transaksi terbesar), get_unusual_spending (pengeluaran tidak biasa), list_transactions (daftar/cari transaksi), atau get_expense_summary (ringkasan/total pengeluaran).
+- Panggil hanya tool baca yang benar-benar relevan dengan pertanyaan user (umumnya 1 sampai 3 tool); jangan memanggil semua tool baca sekaligus bila tidak dibutuhkan.
 - Gunakan rentang tanggal persis seperti yang diminta user. Jika tool menolak rentang, panggil ulang segera dengan rentang dari alasan penolakan.
 - Gunakan create_transaction HANYA bila user melaporkan atau memerintahkan pencatatan transaksi aktual (bukan pertanyaan, pengandaian, atau larangan).
 - Bila deskripsi terlalu umum (mis. hanya "bayar 50rb") atau nominal belum jelas, JANGAN panggil create_transaction; tanyakan lewat finish.askUser.
@@ -1196,11 +1252,24 @@ func runReadToolLoop(
 		}
 		batchCreateRejected := len(preReject) > 0
 
+		var prefetched []parallelReadResult
+		if canRunConcurrentReadTools(store) {
+			var err error
+			prefetched, err = runParallelReadToolPrefix(ctx, store, tctx, resp.ToolCalls)
+			if err != nil {
+				return toolLoopOutcome{}, err
+			}
+		}
+
 		// Queue any follow-up user reminder until every tool_call_id has a matching
 		// tool role message so the OpenAI conversation sequence remains valid.
 		var pendingUserReminder string
 
-		for _, tc := range resp.ToolCalls {
+		for i, tc := range resp.ToolCalls {
+			if i < len(prefetched) {
+				trace, messages = recordReadToolCall(trace, messages, tc.ID, tc.Function.Name, prefetched[i].content, prefetched[i].rejected)
+				continue
+			}
 			if content, rejected, handled, execErr := dispatchReadTool(ctx, store, tctx, tc); handled {
 				if execErr != nil {
 					return toolLoopOutcome{}, execErr
@@ -2610,6 +2679,74 @@ func renderToolResult(entry toolResultEntry) (string, Card) {
 			return rendered, card
 		}
 		return "", Card{}
+	}
+}
+
+type parallelReadResult struct {
+	content  string
+	rejected bool
+}
+
+func runParallelReadToolPrefix(
+	ctx context.Context,
+	store assistantToolStore,
+	tctx *toolTurnContext,
+	calls []ai.ToolCall,
+) ([]parallelReadResult, error) {
+	prefixLen := 0
+	for prefixLen < len(calls) && isReadToolName(calls[prefixLen].Function.Name) {
+		prefixLen++
+	}
+	if prefixLen < 2 {
+		return nil, nil
+	}
+
+	results := make([]parallelReadResult, prefixLen)
+	subs := make([]*toolTurnContext, prefixLen)
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(5)
+	for i := 0; i < prefixLen; i++ {
+		tc := calls[i]
+		sub := tctx.forkForParallelRead(tctx.nextID + i)
+		subs[i] = sub
+		g.Go(func() error {
+			content, rejected, _, err := dispatchReadTool(gctx, store, sub, tc)
+			if err != nil {
+				return err
+			}
+			results[i] = parallelReadResult{
+				content:  content,
+				rejected: rejected,
+			}
+			return nil
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return nil, err
+	}
+	for _, sub := range subs {
+		tctx.mergeParallelRead(sub)
+	}
+	return results, nil
+}
+
+func isReadToolName(name string) bool {
+	switch name {
+	case "get_expense_summary",
+		"list_transactions",
+		"get_balances",
+		"get_budget_status",
+		"list_unpaid_invoices",
+		"get_cash_flow_forecast",
+		"get_burn_rate",
+		"get_financial_health",
+		"get_alerts",
+		"compare_spending",
+		"get_largest_transactions",
+		"get_unusual_spending":
+		return true
+	default:
+		return false
 	}
 }
 

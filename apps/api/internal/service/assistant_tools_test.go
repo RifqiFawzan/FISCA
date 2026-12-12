@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -3494,6 +3496,223 @@ func TestAssistantInsightToolsAndPaydayCycle(t *testing.T) {
 		}
 		if store.capturedPeriod != "2026-11-16..2026-12-15" {
 			t.Errorf("budget capturedPeriod = %q, want 2026-11-16..2026-12-15", store.capturedPeriod)
+		}
+	})
+}
+
+type concurrentReadFakeStore struct {
+	*fakeReadToolStore
+	expectedParallel  int32
+	arrived           atomic.Int32
+	active            atomic.Int32
+	peak              atomic.Int32
+	readFinished      atomic.Int32
+	createSawFinished atomic.Int32
+	readyOnce         sync.Once
+	ready             chan struct{}
+}
+
+func newConcurrentReadFakeStore(base *fakeReadToolStore, expectedParallel int32) *concurrentReadFakeStore {
+	return &concurrentReadFakeStore{
+		fakeReadToolStore: base,
+		expectedParallel:  expectedParallel,
+		ready:             make(chan struct{}),
+	}
+}
+
+func (s *concurrentReadFakeStore) CanRunConcurrentReads() bool { return true }
+
+func (s *concurrentReadFakeStore) enterRead(ctx context.Context) func() {
+	cur := s.active.Add(1)
+	for {
+		prev := s.peak.Load()
+		if cur <= prev || s.peak.CompareAndSwap(prev, cur) {
+			break
+		}
+	}
+	if s.expectedParallel > 1 {
+		if s.arrived.Add(1) >= s.expectedParallel {
+			s.readyOnce.Do(func() { close(s.ready) })
+		}
+		select {
+		case <-s.ready:
+		case <-ctx.Done():
+		case <-time.After(2 * time.Second):
+		}
+	}
+	return func() {
+		s.readFinished.Add(1)
+		s.active.Add(-1)
+	}
+}
+
+func (s *concurrentReadFakeStore) ListAccounts(ctx context.Context) ([]AccountDTO, error) {
+	leave := s.enterRead(ctx)
+	defer leave()
+	return s.fakeReadToolStore.ListAccounts(ctx)
+}
+
+func (s *concurrentReadFakeStore) BurnRate(ctx context.Context) (BurnRateDTO, error) {
+	leave := s.enterRead(ctx)
+	defer leave()
+	return s.fakeReadToolStore.BurnRate(ctx)
+}
+
+func (s *concurrentReadFakeStore) Alerts(ctx context.Context) (AlertsSummaryDTO, error) {
+	leave := s.enterRead(ctx)
+	defer leave()
+	return s.fakeReadToolStore.Alerts(ctx)
+}
+
+func (s *concurrentReadFakeStore) CreateTransaction(_ context.Context, in CreateTransactionInput, requestID string) (TransactionDTO, []Warning, bool, error) {
+	s.createSawFinished.Store(s.readFinished.Load())
+	return s.fakeReadToolStore.CreateTransaction(context.Background(), in, requestID)
+}
+
+func TestRunReadToolLoopParallelizesConcurrentReadTools(t *testing.T) {
+	now, loc := testWIBTime(2026, time.December, 12, 10)
+	cats := defaultTestCategories()
+	accs := []AccountDTO{{ID: "acc-cash", Name: "Cash", Type: "cash", Balance: 500_000}}
+	periodDTO := PeriodDTO{Key: "2026-12", Label: "Desember 2026"}
+
+	t.Run("batched read tools execute concurrently and preserve trace order", func(t *testing.T) {
+		store := newConcurrentReadFakeStore(&fakeReadToolStore{
+			categories: cats,
+			accounts:   accs,
+			burnRateFn: func() BurnRateDTO {
+				return BurnRateDTO{
+					Period:              periodDTO,
+					PaydayDay:           1,
+					NextPaydayDate:      "2027-01-01",
+					DaysElapsed:         12,
+					DaysRemaining:       20,
+					CurrentBalance:      500_000,
+					PeriodExpense:       120_000,
+					DailyBurnRate:       10_000,
+					SafeDailySpend:      25_000,
+					ProjectedEndBalance: 300_000,
+					Status:              "safe",
+				}
+			},
+			alertsFn: func() AlertsSummaryDTO {
+				return AlertsSummaryDTO{
+					Period:       periodDTO,
+					DailyLogging: DailyLoggingStatusDTO{LoggedToday: false},
+					Cashflow:     CashflowAlertSummaryDTO{Status: "safe"},
+				}
+			},
+		}, 3)
+
+		caller := &mockToolCaller{
+			t: t,
+			steps: []scriptedToolStep{
+				func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+					return multiToolCallResponse(
+						makeToolCall("tc_1", "get_balances", map[string]any{}),
+						makeToolCall("tc_2", "get_burn_rate", map[string]any{}),
+						makeToolCall("tc_3", "get_alerts", map[string]any{}),
+					)
+				},
+				func(t *testing.T, req ai.ToolChatRequest) ai.ToolChatResponse {
+					toolIDs := make([]string, 0, 3)
+					for _, msg := range req.Messages {
+						if msg.Role != "tool" {
+							continue
+						}
+						var payload map[string]any
+						if err := json.Unmarshal([]byte(msg.Content), &payload); err != nil {
+							t.Fatalf("unmarshal tool payload: %v", err)
+						}
+						resID, _ := payload["resultId"].(string)
+						toolIDs = append(toolIDs, resID)
+					}
+					if strings.Join(toolIDs, ",") != "res_1,res_2,res_3" {
+						t.Fatalf("parallel resultIds = %v, want [res_1 res_2 res_3]", toolIDs)
+					}
+					return toolCallResponse("tc_4", "finish", map[string]any{
+						"resultIds": []string{"res_1", "res_2", "res_3"},
+						"note":      "Berikut saldo, burn rate, dan peringatan Anda.",
+					})
+				},
+			},
+		}
+
+		tctx := newToolTurnContext(uuid.New(), now, loc, "cek saldo, burn rate, dan peringatan saya", cats)
+		tctx.setAccounts(accs)
+		out, err := runReadToolLoop(context.Background(), caller, store, tctx, nil)
+		if err != nil {
+			t.Fatalf("runReadToolLoop() error = %v", err)
+		}
+		if store.peak.Load() < 2 {
+			t.Fatalf("peak concurrent reads = %d, want >= 2", store.peak.Load())
+		}
+		if tctx.ReadCalls != 3 {
+			t.Errorf("ReadCalls = %d, want 3", tctx.ReadCalls)
+		}
+		wantTrace := "tool_loop,tool:get_balances,tool:get_burn_rate,tool:get_alerts,tool:finish"
+		if strings.Join(out.Trace, ",") != wantTrace {
+			t.Errorf("Trace = %v, want [%s]", out.Trace, wantTrace)
+		}
+		if !validToolMessageSequence(out.Messages) {
+			t.Errorf("persisted tool messages sequence is invalid: %+v", out.Messages)
+		}
+		for _, want := range []string{"Rp500.000", "Rp10.000", "catatan"} {
+			if !strings.Contains(strings.ToLower(out.Reply), strings.ToLower(want)) {
+				t.Errorf("reply missing %q: %s", want, out.Reply)
+			}
+		}
+	})
+
+	t.Run("mixed leading reads finish before trailing write tool runs", func(t *testing.T) {
+		store := newConcurrentReadFakeStore(&fakeReadToolStore{
+			categories: cats,
+			accounts:   accs,
+		}, 2)
+
+		caller := &mockToolCaller{
+			t: t,
+			steps: []scriptedToolStep{
+				func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+					return multiToolCallResponse(
+						makeToolCall("tc_1", "get_burn_rate", map[string]any{}),
+						makeToolCall("tc_2", "get_alerts", map[string]any{}),
+						makeToolCall("tc_3", "create_transaction", map[string]any{
+							"type":        "expense",
+							"amount":      25000,
+							"description": "Makan siang",
+							"category":    "Makan",
+							"account":     "Cash",
+						}),
+					)
+				},
+				func(_ *testing.T, _ ai.ToolChatRequest) ai.ToolChatResponse {
+					return toolCallResponse("tc_4", "finish", map[string]any{
+						"resultIds": []string{"res_3"},
+						"note":      "Transaksi sudah dicatat.",
+					})
+				},
+			},
+		}
+
+		tctx := newToolTurnContext(uuid.New(), now, loc, "catat makan siang 25rb di cash", cats)
+		tctx.setAccounts(accs)
+		tctx.WriteIntent = true
+		out, err := runReadToolLoop(context.Background(), caller, store, tctx, nil)
+		if err != nil {
+			t.Fatalf("runReadToolLoop(mixed) error = %v", err)
+		}
+		if store.peak.Load() < 2 {
+			t.Fatalf("peak concurrent reads = %d, want >= 2", store.peak.Load())
+		}
+		if got := store.createSawFinished.Load(); got != 2 {
+			t.Fatalf("createSawFinished = %d, want 2 (leading reads must complete before write starts)", got)
+		}
+		wantTrace := "tool_loop,tool:get_burn_rate,tool:get_alerts,tool:create_transaction,tool:finish"
+		if strings.Join(out.Trace, ",") != wantTrace {
+			t.Errorf("Trace = %v, want [%s]", out.Trace, wantTrace)
+		}
+		if !validToolMessageSequence(out.Messages) {
+			t.Errorf("persisted tool messages sequence is invalid: %+v", out.Messages)
 		}
 	})
 }

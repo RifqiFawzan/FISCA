@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"sort"
 	"strings"
@@ -177,12 +178,18 @@ func (s *Service) HandleMessage(ctx context.Context, q *generated.Queries, userI
 					toolCard = outcome.Card
 					trace = outcome.Trace
 					toolMessages = outcome.Messages
-				} else if corr.match {
-					trace = []string{"tool_loop_fallback", "correction"}
 				} else {
-					loc := s.location(ctx, readQ, userID)
-					intent = heuristicIntent(text, s.Now().In(loc))
-					trace = []string{"tool_loop_fallback", "intent", "ai_fallback"}
+					slog.WarnContext(ctx, "assistant_tool_loop_fallback",
+						"requestId", wc.RequestID,
+						"error", toolErr.Error(),
+					)
+					if corr.match {
+						trace = []string{"tool_loop_fallback", "correction"}
+					} else {
+						loc := s.location(ctx, readQ, userID)
+						intent = heuristicIntent(text, s.Now().In(loc))
+						trace = []string{"tool_loop_fallback", "intent", "ai_fallback"}
+					}
 				}
 			} else if corr.match {
 				trace = []string{"correction"}
