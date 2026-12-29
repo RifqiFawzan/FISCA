@@ -6,6 +6,7 @@ import { PiggyBank, Plus, Target } from "lucide-react";
 import {
   api,
   errorMessage,
+  useHasToken,
   type PurchaseAdvisor,
   type SavingsGoal,
 } from "@/lib/api";
@@ -15,6 +16,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Alert, RetryButton, Skeleton } from "@/components/ui/feedback";
+import { AuthRequiredAlert } from "@/components/ui/auth-required-alert";
 import { Field, Input, Select } from "@/components/ui/field";
 import { Badge, Progress, toneForPercent } from "@/components/ui/progress";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -56,6 +58,7 @@ export function SavingsView() {
   const [priceRaw, setPriceRaw] = useState("");
   const [priceError, setPriceError] = useState<string | null>(null);
   const [analysis, setAnalysis] = useState<PurchaseAdvisor | null>(null);
+  const authed = useHasToken();
 
   function openCreate() {
     setEditing(null);
@@ -101,6 +104,15 @@ export function SavingsView() {
   const activeGoals = goalList.filter((goal) => goal.status !== "achieved");
   const achievedCount = goalList.length - activeGoals.length;
   const neededMonthly = activeGoals.reduce((sum, goal) => sum + goal.requiredMonthly, 0);
+
+  if (!authed) {
+    return (
+      <div className="space-y-6">
+        <PageHeader title="Tabungan" />
+        <AuthRequiredAlert />
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-5">

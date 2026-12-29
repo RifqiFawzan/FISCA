@@ -17,6 +17,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { Button } from "@/components/ui/button";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { Alert, RetryButton, Skeleton } from "@/components/ui/feedback";
+import { AuthRequiredAlert } from "@/components/ui/auth-required-alert";
 import { Segmented, periodOptionsFor } from "@/components/ui/segmented";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Badge } from "@/components/ui/progress";
@@ -63,12 +64,7 @@ export function ReportsView() {
     return (
       <div className="space-y-6">
         <PageHeader title="Laporan" />
-        <Alert tone="warning">
-          <Link href="/login" className="underline">
-            Masuk
-          </Link>{" "}
-          untuk melanjutkan.
-        </Alert>
+        <AuthRequiredAlert />
       </div>
     );
   }

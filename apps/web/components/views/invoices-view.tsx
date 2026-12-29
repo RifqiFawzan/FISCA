@@ -32,6 +32,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Alert, RetryButton, Skeleton } from "@/components/ui/feedback";
+import { AuthRequiredAlert } from "@/components/ui/auth-required-alert";
 import { Field, Input, Select, Textarea } from "@/components/ui/field";
 import { Badge } from "@/components/ui/progress";
 import { Segmented } from "@/components/ui/segmented";
@@ -138,12 +139,7 @@ export function InvoicesView() {
     return (
       <div className="space-y-6">
         <PageHeader title="Tagihan & Invoice" />
-        <Alert tone="warning" title="Belum ada token akses">
-          <Link href="/login" className="underline">
-            Masuk
-          </Link>{" "}
-          untuk melanjutkan.
-        </Alert>
+        <AuthRequiredAlert />
       </div>
     );
   }

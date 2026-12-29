@@ -1,7 +1,6 @@
 "use client";
 
 import { useRef, useState } from "react";
-import Link from "next/link";
 import { MessagesSquare, Mic, Plus, Send, Square, Trash2, UserRound, X } from "lucide-react";
 
 import { api, errorMessage, useHasToken } from "@/lib/api";
@@ -21,6 +20,7 @@ import { Message, MessageAvatar, MessageContent } from "@/components/ui/message"
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Alert, Spinner } from "@/components/ui/feedback";
+import { AuthRequiredAlert } from "@/components/ui/auth-required-alert";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { cn } from "@/lib/cn";
@@ -169,12 +169,7 @@ export function AssistantView() {
       <div className="flex h-dvh flex-col">
         <AssistantHeader />
         <main className="mx-auto w-full max-w-3xl flex-1 px-4 py-8">
-          <Alert tone="warning" title="Belum ada token akses">
-            <Link href="/login" className="underline">
-              Masuk
-            </Link>{" "}
-            untuk menggunakan asisten.
-          </Alert>
+          <AuthRequiredAlert action="untuk menggunakan asisten" />
         </main>
       </div>
     );

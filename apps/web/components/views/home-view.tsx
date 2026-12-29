@@ -23,6 +23,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Alert, RetryButton, Skeleton } from "@/components/ui/feedback";
+import { AuthRequiredAlert } from "@/components/ui/auth-required-alert";
 import { Progress, toneForPercent } from "@/components/ui/progress";
 import { Segmented, periodOptionsFor } from "@/components/ui/segmented";
 import { KpiCard } from "@/components/ui/kpi-card";
@@ -106,12 +107,7 @@ export function HomeView() {
     return (
       <div className="space-y-6">
         <PageHeader title="Beranda" />
-        <Alert tone="warning" title="Belum ada token akses">
-          <Link href="/login" className="underline">
-            Masuk
-          </Link>{" "}
-          untuk melanjutkan.
-        </Alert>
+        <AuthRequiredAlert />
       </div>
     );
   }

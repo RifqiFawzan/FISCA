@@ -1,7 +1,6 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import Link from "next/link";
 import { Check, Plus, ShieldCheck, X } from "lucide-react";
 
 import { api, useHasToken } from "@/lib/api";
@@ -12,6 +11,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Alert, RetryButton, Skeleton } from "@/components/ui/feedback";
+import { AuthRequiredAlert } from "@/components/ui/auth-required-alert";
 import { Field, Input, Select } from "@/components/ui/field";
 import { Progress, Badge, toneForPercent, statusForPercent } from "@/components/ui/progress";
 import { Sheet } from "@/components/ui/sheet";
@@ -38,12 +38,7 @@ export function BudgetView() {
     return (
       <div className="space-y-6">
         <PageHeader title="Budget" />
-        <Alert tone="warning">
-          <Link href="/login" className="underline">
-            Masuk
-          </Link>{" "}
-          untuk melanjutkan.
-        </Alert>
+        <AuthRequiredAlert />
       </div>
     );
   }

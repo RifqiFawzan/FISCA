@@ -12,10 +12,10 @@
 // Token storage lives in lib/session.ts (auth lokal ISSUE-15). The re-exports
 // keep the original import paths working across views.
 import { clearApiCache, markApiCacheStale } from "@/lib/api-cache";
-import { getToken } from "@/lib/session";
+import { expireSession, getToken } from "@/lib/session";
 import type { components } from "./api.gen";
 
-export { getToken, setToken, hasToken, useHasToken } from "@/lib/session";
+export { getToken, setToken, hasToken, useHasToken, useSessionExpired } from "@/lib/session";
 
 const BASE_URL =
   process.env.NEXT_PUBLIC_API_BASE_URL?.replace(/\/$/, "") ??
@@ -62,6 +62,48 @@ type RequestOptions = {
   signal?: AbortSignal;
 };
 
+type ErrorPayload = {
+  error?: { code?: string; message?: string; details?: unknown; requestId?: string };
+};
+
+function parseJsonSafe(text: string): unknown {
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+function handleUnauthorized(sentToken: string) {
+  if (sentToken) {
+    expireSession(sentToken);
+  } else {
+    clearApiCache();
+  }
+}
+
+function buildApiError(status: number, payload: unknown, fallbackMessage: string): ApiError {
+  const failure =
+    typeof payload === "object" && payload !== null && !Array.isArray(payload)
+      ? (payload as ErrorPayload)
+      : null;
+  const err = failure?.error;
+  const serverMessage =
+    typeof err?.message === "string" && err.message.trim() ? err.message : null;
+  const defaultMessage =
+    status === 502 || status === 503 || status === 504
+      ? "Server sedang menyiapkan layanan, coba lagi sebentar."
+      : fallbackMessage;
+  return new ApiError(
+    serverMessage ?? defaultMessage,
+    status,
+    err?.code ?? "INTERNAL",
+    err?.details,
+    err?.requestId,
+  );
+}
+
 async function envelope<T>(path: string, options: RequestOptions = {}): Promise<Envelope<T>> {
   const token = getToken();
   const headers: Record<string, string> = { Accept: "application/json" };
@@ -87,28 +129,11 @@ async function envelope<T>(path: string, options: RequestOptions = {}): Promise<
   }
 
   const text = await response.text();
-  let payload: unknown = null;
-  if (text) {
-    try {
-      payload = JSON.parse(text);
-    } catch {
-      payload = null;
-    }
-  }
+  const payload = parseJsonSafe(text);
 
   if (!response.ok) {
-    if (response.status === 401) clearApiCache();
-    const failure = payload as
-      | { error?: { code?: string; message?: string; details?: unknown; requestId?: string } }
-      | null;
-    const error = failure?.error;
-    throw new ApiError(
-      error?.message ?? "Terjadi kesalahan pada server.",
-      response.status,
-      error?.code ?? "INTERNAL",
-      error?.details,
-      error?.requestId,
-    );
+    if (response.status === 401) handleUnauthorized(token);
+    throw buildApiError(response.status, payload, "Terjadi kesalahan pada server.");
   }
 
   if ((options.method ?? "GET") !== "GET") {
@@ -397,25 +422,12 @@ export const api = {
       }
 
       if (!response.ok) {
-        if (response.status === 401) clearApiCache();
+        if (response.status === 401) handleUnauthorized(token);
         const text = await response.text();
-        let failure: {
-          error?: { code?: string; message?: string; details?: unknown; requestId?: string };
-        } | null = null;
-        if (text) {
-          try {
-            failure = JSON.parse(text);
-          } catch {
-            failure = null;
-          }
-        }
-        const err = failure?.error;
-        throw new ApiError(
-          err?.message ?? "Ekspor gagal. Silakan coba lagi.",
+        throw buildApiError(
           response.status,
-          err?.code ?? "INTERNAL",
-          err?.details,
-          err?.requestId,
+          parseJsonSafe(text),
+          "Ekspor gagal. Silakan coba lagi.",
         );
       }
 
@@ -578,28 +590,16 @@ export const api = {
         throw new ApiError("Tidak bisa terhubung ke server.", 0, "NETWORK_ERROR");
       }
       const text = await response.text();
-      let payload: {
-        data?: { transcript: string; durationMs: number };
-        error?: { code?: string; message?: string; details?: unknown; requestId?: string };
-      } | null = null;
-      if (text) {
-        try {
-          payload = JSON.parse(text);
-        } catch {
-          payload = null;
-        }
-      }
+      const payload = parseJsonSafe(text);
       if (!response.ok) {
-        if (response.status === 401) clearApiCache();
-        throw new ApiError(
-          payload?.error?.message ?? "Transkripsi gagal.",
-          response.status,
-          payload?.error?.code ?? "INTERNAL",
-          payload?.error?.details,
-          payload?.error?.requestId,
-        );
+        if (response.status === 401) handleUnauthorized(token);
+        throw buildApiError(response.status, payload, "Transkripsi gagal.");
       }
-      return (payload?.data ?? { transcript: "", durationMs: 0 }) as {
+      const data =
+        typeof payload === "object" && payload !== null && !Array.isArray(payload)
+          ? (payload as { data?: { transcript: string; durationMs: number } }).data
+          : undefined;
+      return (data ?? { transcript: "", durationMs: 0 }) as {
         transcript: string;
         durationMs: number;
       };

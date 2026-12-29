@@ -46,6 +46,7 @@ export class SessionError extends Error {
 
 // Token changes are broadcast so components can read them without effects.
 const listeners = new Set<() => void>();
+let sessionExpired = false;
 
 function notify() {
   for (const listener of listeners) listener();
@@ -67,6 +68,7 @@ export function setToken(token: string | null) {
   if (typeof window === "undefined") return;
   if (token && token.trim()) {
     window.localStorage.setItem(TOKEN_KEY, token.trim());
+    sessionExpired = false;
   } else {
     window.localStorage.removeItem(TOKEN_KEY);
   }
@@ -102,16 +104,79 @@ export function useHasToken(): boolean {
   return useSyncExternalStore(subscribe, hasToken, serverNoToken);
 }
 
+export function isSessionExpired(): boolean {
+  return sessionExpired;
+}
+
+function serverNotExpired(): boolean {
+  return false;
+}
+
+export function useSessionExpired(): boolean {
+  return useSyncExternalStore(subscribe, isSessionExpired, serverNotExpired);
+}
+
 /** Clears local credentials. Panggilan ke server dilakukan oleh signOut. */
 export function clearSession() {
+  clearApiCache();
   if (typeof window === "undefined") return;
   window.localStorage.removeItem(TOKEN_KEY);
+  sessionExpired = false;
   notify();
+}
+
+/**
+ * Clears an invalid or expired token after a 401 response and flags the
+ * session as expired so views show an expired-session prompt with a login link.
+ */
+export function expireSession(rejectedToken?: string) {
+  if (typeof window === "undefined") {
+    clearApiCache();
+    return;
+  }
+  const current = window.localStorage.getItem(TOKEN_KEY);
+  if (rejectedToken && current && current !== rejectedToken) {
+    return;
+  }
+  clearApiCache();
+  const hadToken = current !== null;
+  if (hadToken) {
+    window.localStorage.removeItem(TOKEN_KEY);
+  }
+  if (hadToken || !sessionExpired) {
+    sessionExpired = true;
+    notify();
+  }
 }
 
 // ---------------------------------------------------------------------------
 // auth lokal (jalur aktif)
 // ---------------------------------------------------------------------------
+
+function parseJsonObject<T extends Record<string, unknown>>(text: string): T | null {
+  if (!text) return null;
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+      ? (parsed as T)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function fallbackAuthError(status: number): string {
+  if (status === 502 || status === 503 || status === 504) {
+    return "Server sedang menyiapkan layanan, coba lagi sebentar.";
+  }
+  if (status === 429) {
+    return "Terlalu banyak percobaan masuk. Coba lagi sebentar.";
+  }
+  if (status >= 500) {
+    return "Server sedang mengalami gangguan. Coba lagi sebentar.";
+  }
+  return "Autentikasi gagal.";
+}
 
 async function authRequest(
   path: string,
@@ -132,17 +197,23 @@ async function authRequest(
   }
 
   const text = await response.text();
-  const body = text
-    ? (JSON.parse(text) as { data?: AuthPayload; error?: { code?: string; message?: string } })
-    : null;
+  const body = parseJsonObject<{
+    data?: AuthPayload;
+    error?: { code?: string; message?: string };
+  }>(text);
 
   if (!response.ok) {
     // Pesan datang dari backend supaya "Email atau kata sandi salah" untuk
     // semua kasus gagal (AC ISSUE-15 #2) sampai utuh ke pengguna.
-    throw new SessionError(
-      body?.error?.message ?? "Autentikasi gagal.",
-      body?.error?.code ?? String(response.status),
-    );
+    const serverMessage =
+      typeof body?.error?.message === "string" && body.error.message.trim()
+        ? body.error.message
+        : null;
+    const serverCode =
+      typeof body?.error?.code === "string" && body.error.code.trim()
+        ? body.error.code
+        : String(response.status);
+    throw new SessionError(serverMessage ?? fallbackAuthError(response.status), serverCode);
   }
   if (!body?.data?.token) {
     throw new SessionError("Respons masuk tidak valid.", "SESSION_ERROR");
@@ -217,7 +288,7 @@ async function dormantGotTrue(path: string, payload: unknown): Promise<DormantAu
     throw new SessionError("Tidak bisa terhubung ke server autentikasi.", "NETWORK_ERROR");
   }
   const text = await response.text();
-  const body = text ? (JSON.parse(text) as DormantAuthPayload & { message?: string }) : null;
+  const body = parseJsonObject<DormantAuthPayload & { message?: string }>(text);
   if (!response.ok) {
     throw new SessionError(body?.message ?? "Autentikasi gagal.", String(response.status));
   }

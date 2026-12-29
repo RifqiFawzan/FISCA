@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Bell, Globe, LogOut, Pencil, Plus, Tag, Trash2, UserRound, Wallet } from "lucide-react";
 
-import { api, errorMessage, type Account, type Category, type User } from "@/lib/api";
+import { api, errorMessage, useHasToken, type Account, type Category, type User } from "@/lib/api";
 import { signOut } from "@/lib/session";
 import { useAction, useApi } from "@/lib/use-api";
 import { formatIDR, formatDayMonthYear } from "@/lib/format";
@@ -18,6 +18,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Alert, RetryButton, Skeleton } from "@/components/ui/feedback";
+import { AuthRequiredAlert } from "@/components/ui/auth-required-alert";
 import { Field, Input, Select } from "@/components/ui/field";
 import { Badge } from "@/components/ui/progress";
 import { Sheet } from "@/components/ui/sheet";
@@ -48,6 +49,7 @@ export function ProfileView() {
   const [confirmPending, setConfirmPending] = useState(false);
   const [confirmError, setConfirmError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const authed = useHasToken();
 
   const data = state.data;
 
@@ -76,6 +78,15 @@ export function ProfileView() {
     } finally {
       setConfirmPending(false);
     }
+  }
+
+  if (!authed) {
+    return (
+      <div className="space-y-6">
+        <PageHeader title="Profil & Pengaturan" />
+        <AuthRequiredAlert />
+      </div>
+    );
   }
 
   return (

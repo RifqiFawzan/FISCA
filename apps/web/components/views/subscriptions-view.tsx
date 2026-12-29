@@ -1,13 +1,14 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
-import { api, errorMessage, type Subscription, type SubscriptionInput } from "@/lib/api";
+import { api, errorMessage, useHasToken, type Subscription, type SubscriptionInput } from "@/lib/api";
 import { useApi } from "@/lib/use-api";
 import { formatIDR } from "@/lib/format";
 import { PageHeader } from "@/components/ui/page-header";
 import { Button } from "@/components/ui/button";
 import { Field, Input, Select, Textarea } from "@/components/ui/field";
 import { Alert } from "@/components/ui/feedback";
+import { AuthRequiredAlert } from "@/components/ui/auth-required-alert";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 
 const blank: SubscriptionInput = { name: "", amount: 0, dueDate: "", cycle: "monthly", notes: "" };
@@ -34,6 +35,7 @@ export function SubscriptionsView() {
   const [deletingItem, setDeletingItem] = useState<Subscription | null>(null);
   const [deletePending, setDeletePending] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const authed = useHasToken();
   function edit(item: Subscription) {
     setForm({ name: item.name, amount: item.amount, dueDate: item.dueDate, cycle: item.cycle, notes: item.notes });
     setEditing(item.id); setError(null); setOpen(true);
@@ -58,6 +60,15 @@ export function SubscriptionsView() {
       setDeletePending(false);
     }
   }
+  if (!authed) {
+    return (
+      <main className="mx-auto max-w-5xl space-y-6 px-4 py-6 sm:px-8 sm:py-8">
+        <PageHeader title="Langganan" />
+        <AuthRequiredAlert />
+      </main>
+    );
+  }
+
   return (
     <main className="mx-auto max-w-5xl space-y-6 px-4 py-6 sm:px-8 sm:py-8">
       <PageHeader title="Langganan" description="Simpan tanggal tagihan layanan AI dan langganan lain di satu tempat." action={<Button onClick={() => { close(); setOpen(true); }}>Tambah langganan</Button>} />

@@ -1,7 +1,6 @@
 "use client";
 
 import { useState } from "react";
-import Link from "next/link";
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -23,6 +22,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Alert, RetryButton, Skeleton, Spinner } from "@/components/ui/feedback";
+import { AuthRequiredAlert } from "@/components/ui/auth-required-alert";
 import { Input, Field, Select } from "@/components/ui/field";
 import { Segmented, periodOptionsFor } from "@/components/ui/segmented";
 import { KpiCard } from "@/components/ui/kpi-card";
@@ -114,12 +114,7 @@ export function HistoryView() {
     return (
       <div className="space-y-6">
         <PageHeader title="Riwayat" />
-        <Alert tone="warning">
-          <Link href="/login" className="underline">
-            Masuk
-          </Link>{" "}
-          untuk melanjutkan.
-        </Alert>
+        <AuthRequiredAlert />
       </div>
     );
   }

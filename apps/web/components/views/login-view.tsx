@@ -5,7 +5,7 @@ import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { Eye, EyeOff, LogIn } from "lucide-react";
 
-import { signIn, useToken, SessionError } from "@/lib/session";
+import { signIn, useSessionExpired, useToken, SessionError } from "@/lib/session";
 import { Button } from "@/components/ui/button";
 import { Field, Input } from "@/components/ui/field";
 import { Alert } from "@/components/ui/feedback";
@@ -68,6 +68,7 @@ export function LoginView() {
   const [error, setError] = useState<string | null>(null);
   const token = useToken();
   const alreadySignedIn = token.length > 0;
+  const sessionExpired = useSessionExpired();
 
   function goHome() {
     router.push("/home");
@@ -122,6 +123,14 @@ export function LoginView() {
             <div className="mt-4">
               <Alert tone="info" title="Anda sudah masuk">
                 Kembali ke aplikasi, atau keluar dulu dari Profil sebelum ganti akun.
+              </Alert>
+            </div>
+          ) : null}
+
+          {!alreadySignedIn && !error && sessionExpired ? (
+            <div className="mt-4">
+              <Alert tone="warning" title="Sesi Anda sudah berakhir">
+                Silakan masuk kembali untuk melanjutkan.
               </Alert>
             </div>
           ) : null}
