@@ -53,12 +53,14 @@ type Config struct {
 	OpenAIFallbackModels []string
 	OpenAISessionID      string
 	STTModel             string
-	// OpenAISTTBaseURL menargetkan transkripsi ke layanan terpisah (mis. speaches
-	// lokal). Kosong berarti memakai OpenAIBaseURL, jadi konfigurasi lama tetap
-	// berlaku tanpa perubahan.
+	// OpenAISTTBaseURL menargetkan transkripsi ke layanan terpisah (mis. Groq
+	// Whisper atau speaches lokal). Kosong berarti memakai OpenAIBaseURL.
 	OpenAISTTBaseURL string
-	AITimeout        time.Duration
-	RateLimitBurst   int
+	// OpenAISTTAPIKey opsional untuk provider STT terpisah (mis. Groq) agar
+	// chat dan STT bisa memakai API key berbeda.
+	OpenAISTTAPIKey string
+	AITimeout       time.Duration
+	RateLimitBurst  int
 }
 
 // IsProduction reports whether the API runs with production safety rules.
@@ -87,6 +89,7 @@ func Load() (*Config, error) {
 		OpenAISessionID:        strings.TrimSpace(env("FISCA_AI_SESSION_ID", "fisca-assistant")),
 		STTModel:               env("OPENAI_STT_MODEL", "whisper-1"),
 		OpenAISTTBaseURL:       strings.TrimRight(os.Getenv("OPENAI_STT_BASE_URL"), "/"),
+		OpenAISTTAPIKey:        strings.TrimSpace(os.Getenv("OPENAI_STT_API_KEY")),
 		AITimeout:              time.Duration(parseFloat(env("AI_TIMEOUT_SECONDS", "20"), 20) * float64(time.Second)),
 		RateLimitBurst:         int(parseFloat(env("RATE_LIMIT_BURST", "20"), 20)),
 	}

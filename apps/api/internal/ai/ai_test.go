@@ -503,3 +503,60 @@ func TestChatWithToolsFallbackModels(t *testing.T) {
 		}
 	})
 }
+
+func TestTranscribeUsesDedicatedSTTAPIKeyAndBaseURL(t *testing.T) {
+	var (
+		gotAuth     string
+		gotModel    string
+		gotLang     string
+		gotFilename string
+	)
+	sttServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/audio/transcriptions" {
+			t.Errorf("path = %q, want /audio/transcriptions", r.URL.Path)
+		}
+		gotAuth = r.Header.Get("Authorization")
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			t.Errorf("parse multipart: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		gotModel = r.FormValue("model")
+		gotLang = r.FormValue("language")
+		_, hdr, err := r.FormFile("file")
+		if err != nil {
+			t.Errorf("form file: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		gotFilename = hdr.Filename
+		_, _ = w.Write([]byte(`{"text":"  catat kopi 18rb  "}`))
+	}))
+	defer sttServer.Close()
+
+	client := New("chat-key", "https://chat.example/v1", sttServer.URL, "deepseek-v4.1-flash", "whisper-large-v3-turbo", "fisca-assistant", 0).
+		WithSTTAPIKey("gsk-test-stt-key")
+
+	if !client.STTAvailable() {
+		t.Fatal("STTAvailable() = false, want true")
+	}
+	got, err := client.Transcribe(context.Background(), "rekaman.mp4", strings.NewReader("fake-audio-bytes"))
+	if err != nil {
+		t.Fatalf("Transcribe() error = %v", err)
+	}
+	if got != "catat kopi 18rb" {
+		t.Errorf("transcript = %q, want %q", got, "catat kopi 18rb")
+	}
+	if gotAuth != "Bearer gsk-test-stt-key" {
+		t.Errorf("Authorization = %q, want %q", gotAuth, "Bearer gsk-test-stt-key")
+	}
+	if gotModel != "whisper-large-v3-turbo" {
+		t.Errorf("model = %q, want %q", gotModel, "whisper-large-v3-turbo")
+	}
+	if gotLang != "id" {
+		t.Errorf("language = %q, want %q", gotLang, "id")
+	}
+	if gotFilename != "rekaman.mp4" {
+		t.Errorf("filename = %q, want %q", gotFilename, "rekaman.mp4")
+	}
+}

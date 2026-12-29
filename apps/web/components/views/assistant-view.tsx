@@ -38,6 +38,23 @@ const INTERACTIVE_CARD_TYPES = new Set([
   "error",
 ]);
 
+function audioFilenameForMime(mimeType: string): string {
+  const lower = mimeType.toLowerCase();
+  if (lower.includes("mp4") || lower.includes("m4a") || lower.includes("aac")) {
+    return "rekaman.mp4";
+  }
+  if (lower.includes("ogg")) {
+    return "rekaman.ogg";
+  }
+  if (lower.includes("wav")) {
+    return "rekaman.wav";
+  }
+  if (lower.includes("mpeg") || lower.includes("mp3")) {
+    return "rekaman.mp3";
+  }
+  return "rekaman.webm";
+}
+
 export function AssistantView() {
   const [activeId, setActiveId] = useState<string | null>(null);
   const [input, setInput] = useState("");
@@ -105,10 +122,10 @@ export function AssistantView() {
         setRecording(false);
         setTranscribing(true);
         try {
-          const blob = new Blob(chunksRef.current, {
-            type: recorder.mimeType || "audio/webm",
-          });
-          const result = await api.speech.transcribe(blob);
+          const mimeType = recorder.mimeType || chunksRef.current[0]?.type || "audio/webm";
+          const blob = new Blob(chunksRef.current, { type: mimeType });
+          const filename = audioFilenameForMime(mimeType);
+          const result = await api.speech.transcribe(blob, filename);
           if (result.transcript) {
             setInput(result.transcript);
             setError(null);

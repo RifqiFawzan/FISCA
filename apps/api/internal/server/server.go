@@ -58,7 +58,8 @@ func New(opts Options) *gin.Engine {
 
 	svc := service.New(opts.DB, opts.Config)
 	svc.AI = ai.New(opts.Config.OpenAIAPIKey, opts.Config.OpenAIBaseURL, opts.Config.OpenAISTTBaseURL, opts.Config.OpenAIModel, opts.Config.STTModel, opts.Config.OpenAISessionID, opts.Config.AITimeout).
-		WithFallbackModels(opts.Config.OpenAIFallbackModels...)
+		WithFallbackModels(opts.Config.OpenAIFallbackModels...).
+		WithSTTAPIKey(opts.Config.OpenAISTTAPIKey)
 
 	v1 := router.Group("/api/v1")
 	v1.Use(middleware.Auth(opts.Verifier))

@@ -578,8 +578,19 @@ export const api = {
         throw new ApiError("Tidak bisa terhubung ke server.", 0, "NETWORK_ERROR");
       }
       const text = await response.text();
-      const payload = text ? JSON.parse(text) : null;
+      let payload: {
+        data?: { transcript: string; durationMs: number };
+        error?: { code?: string; message?: string; details?: unknown; requestId?: string };
+      } | null = null;
+      if (text) {
+        try {
+          payload = JSON.parse(text);
+        } catch {
+          payload = null;
+        }
+      }
       if (!response.ok) {
+        if (response.status === 401) clearApiCache();
         throw new ApiError(
           payload?.error?.message ?? "Transkripsi gagal.",
           response.status,
@@ -588,7 +599,10 @@ export const api = {
           payload?.error?.requestId,
         );
       }
-      return payload?.data as { transcript: string; durationMs: number };
+      return (payload?.data ?? { transcript: "", durationMs: 0 }) as {
+        transcript: string;
+        durationMs: number;
+      };
     },
   },
 };

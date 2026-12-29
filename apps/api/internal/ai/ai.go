@@ -54,6 +54,7 @@ type Client struct {
 	// alongside a hosted chat model.
 	BaseURL        string
 	STTBaseURL     string
+	STTAPIKey      string
 	Model          string
 	FallbackModels []string
 	STT            string
@@ -127,10 +128,20 @@ func (c *Client) candidateModels() []string {
 	return candidates
 }
 
+// WithSTTAPIKey configures a dedicated API key for /audio/transcriptions so
+// chat and STT can target different providers (for example OpenCode Go + Groq).
+func (c *Client) WithSTTAPIKey(apiKey string) *Client {
+	if c == nil {
+		return nil
+	}
+	c.STTAPIKey = strings.TrimSpace(apiKey)
+	return c
+}
+
 // STTAvailable reports whether transcription can be attempted. A configured
 // local speech-to-text server needs no key, so it counts on its own.
 func (c *Client) STTAvailable() bool {
-	return c != nil && (c.STTBaseURL != "" || c.APIKey != "")
+	return c != nil && (c.STTBaseURL != "" || c.STTAPIKey != "" || c.APIKey != "")
 }
 
 type chatError struct {
@@ -256,7 +267,7 @@ func (c *Client) Transcribe(ctx context.Context, filename string, audio io.Reade
 	base := c.BaseURL
 	if c.STTBaseURL != "" {
 		base = c.STTBaseURL
-	} else if !c.Available() {
+	} else if !c.Available() && c.STTAPIKey == "" {
 		return "", ErrUnavailable
 	}
 	if base == "" {
@@ -286,8 +297,13 @@ func (c *Client) Transcribe(ctx context.Context, filename string, audio io.Reade
 		return "", err
 	}
 	req.Header.Set("Content-Type", writer.FormDataContentType())
-	if c.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+c.APIKey)
+	req.Header.Set("User-Agent", "fisca-assistant/1.0")
+	sttKey := c.STTAPIKey
+	if sttKey == "" {
+		sttKey = c.APIKey
+	}
+	if sttKey != "" {
+		req.Header.Set("Authorization", "Bearer "+sttKey)
 	}
 
 	resp, err := c.HTTP.Do(req)

@@ -134,3 +134,24 @@ func TestLoadOpenAIFallbackModels(t *testing.T) {
 		}
 	})
 }
+
+func TestLoadOpenAISTTAPIKey(t *testing.T) {
+	t.Setenv("DATABASE_URL", testDatabaseURL)
+	t.Setenv("OPENAI_STT_BASE_URL", "https://api.groq.com/openai/v1/")
+	t.Setenv("OPENAI_STT_MODEL", "whisper-large-v3-turbo")
+	t.Setenv("OPENAI_STT_API_KEY", "  gsk-sample-key  ")
+
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.OpenAISTTBaseURL != "https://api.groq.com/openai/v1" {
+		t.Fatalf("OpenAISTTBaseURL = %q, want trimmed URL", cfg.OpenAISTTBaseURL)
+	}
+	if cfg.STTModel != "whisper-large-v3-turbo" {
+		t.Fatalf("STTModel = %q, want whisper-large-v3-turbo", cfg.STTModel)
+	}
+	if cfg.OpenAISTTAPIKey != "gsk-sample-key" {
+		t.Fatalf("OpenAISTTAPIKey = %q, want gsk-sample-key", cfg.OpenAISTTAPIKey)
+	}
+}
